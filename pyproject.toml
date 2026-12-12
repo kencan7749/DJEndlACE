@@ -5,7 +5,8 @@ build-backend = "hatchling.build"
 [project]
 name = "ace-auto-dj"
 version = "0.1.0"
-description = "High-trust Python project"
+description = "DJEndlACE: Endless Harmonic Auto-DJ powered by local ACE Music V1 Flash"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = []
 

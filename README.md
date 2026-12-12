@@ -8,17 +8,20 @@ Local 2-deck endless AI DJ powered by [ACE Music V1 Flash](https://github.com/AC
 
 *Screen recording with two local WAV files (no sound). Watch the center fader during the six-second mix. At the halfway point, the bass moves to Deck B.*
 
-[Requirements](#requirements) · [Generate a set](#generate-a-set) · [Try without models](#try-without-models) · [Take the decks](#take-the-decks) · [Troubleshooting](#troubleshooting)
+[Requirements](#requirements) · [Quick start](#quick-start) · [Take the decks](#take-the-decks) · [Troubleshooting](#troubleshooting)
 
 ## Requirements
 
-| Mode | Hardware / Runtime |
-| --- | --- |
-| **AI Auto-DJ (ACE Music)** | Apple Silicon Mac with **16 GB+ unified memory** (runs MLX 4-bit in `--staged` mode on 16 GB) or a GPU supported by [ACE Music V1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/main/docs/INSTALL.md), plus Python 3.12+, [uv](https://docs.astral.sh/uv/), and a Web Audio browser |
-| **Local tracks only (`--no-ace`)** | Any machine with Python 3.12+, `uv`, and a modern browser (no GPU or model download required) |
-| **Optional Gemini lyrics** | `GEMINI_API_KEY` or `GOOGLE_API_KEY` (uses Gemini Flash over HTTP, **0 local VRAM**) |
+Endless auto-mixing requires a GPU (or Apple Silicon) fast enough to generate the next track before the current one finishes.
 
-## Generate a set
+| Platform | Minimum | Recommended | Notes |
+| --- | --- | --- | --- |
+| **Apple Silicon (macOS)** | **16 GB** unified memory | **24 GB+** unified memory | 16 GB runs MLX 4-bit in `--staged` mode (LM unloads before audio render; ~30s warmup). Use 90s+ track lengths for reliable seamless transitions. |
+| **NVIDIA / AMD GPU (CUDA / ROCm)** | **8 GB VRAM** (`--staged` / low-VRAM) | **12 GB+ VRAM** | 8 GB peaks ~4.2 GiB per worker sequentially; 10–12 GB+ runs LM + audio workers concurrently (~8.4 GiB total) faster than real time. |
+| **Software** | Python 3.12+, [uv](https://docs.astral.sh/uv/), Web Audio browser | — | Requires [ACE Music V1 Flash CLI](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/main/docs/INSTALL.md) on `PATH`. |
+| **Optional Gemini lyrics** | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | — | Calls Gemini Flash over HTTP (**0 extra local VRAM**). |
+
+## Quick start
 
 Install the [ACE Music CLI](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/main/docs/INSTALL.md) for your hardware, then run:
 
@@ -30,27 +33,13 @@ uv run djendlace
 
 Open [127.0.0.1:8765](http://127.0.0.1:8765) while the models warm up. DJEndlACE starts ACE Music on port `23765` if the default port is free, or reuses an existing service. **Ctrl+C** shuts down only the service it started.
 
-### A first set to try
+### Running a set
 
-1. Choose any genre and vocal setting, then press **START AUTO-DJ** once ACE shows **Ready**. Playback begins as soon as the opening track finishes generating, and the next track prepares in the background.
-2. While it plays, steer the set by picking a new genre or BPM and clicking **Change Vibe** (for upcoming tracks) or **Play Next** (to override the next track immediately).
+1. Choose a genre and vocal setting, then press **START AUTO-DJ** once ACE shows **Ready**. Playback begins as soon as the opening track finishes generating, and the next track prepares in the background.
+2. While it plays, steer the set with **Change Vibe** (updates upcoming auto-mix tracks), **Play Next** (cancels/replaces the next track immediately), or **Queue** (adds a one-off request). You can also drag and drop local **MP3/WAV** files into the queue mid-set to mix your own tracks right alongside AI-generated ones.
 3. Grab the crossfader, scratch either vinyl, sweep the **FILTER**, or hit a beat **LOOP** whenever you want to take over. When you're done, the auto-mix keeps going seamlessly.
 
 The planner moves toward the target tempo by up to 4 BPM per generated track and chooses compatible keys on the Camelot wheel. A jump from 122 to 88 BPM takes several tracks. The generated audio can vary from the plan.
-
-## Try without models
-
-Want to test the mixer before installing ACE Music? Bring two MP3 or WAV files and start with `--no-ace`:
-
-```bash
-uv run djendlace --no-ace
-```
-
-1. Open [127.0.0.1:8765](http://127.0.0.1:8765) and drop both files into **Queue & Local Audio**. The browser decodes them locally.
-2. Set **AUTO CROSSFADE** to **6s**, leave **Auto Bass-Swap** on and click **START AUTO-DJ**.
-3. Deck A plays first. Let it reach the last six seconds for the automatic mix shown above, or press **MIX NOW** once Deck B shows **CUED**.
-
-The `--no-ace` flag skips model startup. If an ACE service is already running, the console can still connect to it.
 
 ## Take the decks
 
@@ -93,3 +82,8 @@ node --test tests/runtime/mixer.test.cjs
 The Python suite includes HTTP tests that bind to loopback. The Node.js suite uses simulated Web Audio and ACE responses. Neither measures real-world generation speed or audio quality.
 
 See the [feature map](docs/feature-map.md) for implementation and test coverage, the [Web Audio mixer](src/ace_auto_dj/adapters/static/app.js) for playback, and the [domain logic](src/ace_auto_dj/domain/) for harmonic planning and lyrics.
+
+## License
+
+- **DJEndlACE source code**: [Apache License 2.0](LICENSE) (matching the ACE Music V1 Flash codebase).
+- **ACE Music V1 Flash model weights & generated audio**: Installed separately by the user and governed by the [ACE Music V1 Flash Community License Agreement](https://github.com/ACE-Music/ACE-Music-V1-Flash).
