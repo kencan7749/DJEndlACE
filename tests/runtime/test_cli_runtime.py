@@ -106,7 +106,7 @@ def test_web_server_serves_ui_planner_and_ace_proxy() -> None:
         with urllib.request.urlopen(f"{base}/") as resp:
             html = resp.read().decode("utf-8")
             assert resp.status == HTTPStatus.OK
-            assert "ACE Auto-DJ" in html
+            assert "DJEndlACE" in html
             assert resp.headers.get("Access-Control-Allow-Origin") == "*"
 
         with urllib.request.urlopen(f"{base}/static/app.js") as resp:

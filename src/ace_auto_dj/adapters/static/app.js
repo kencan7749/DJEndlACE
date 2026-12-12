@@ -362,7 +362,7 @@
       d.save.hidden = !deck.sessionId;
       if (deck.sessionId) {
         d.save.href = `/api/sessions/${encodeURIComponent(deck.sessionId)}/mp3`;
-        d.save.setAttribute("download", `ace-auto-dj-${deck.sessionId}.mp3`);
+        d.save.setAttribute("download", `djendlace-${deck.sessionId}.mp3`);
       }
     }
     if (d.filter) d.filter.value = String(Math.round(deck.filterAmount));
@@ -595,7 +595,7 @@
             <span class="deck-chip-${item.deckId}">DECK ${item.deckId}</span>
             <span class="mono">${item.bpm} BPM</span>
             <span class="mono">${item.camelot} (${item.keyscale})</span>
-            ${item.sessionId ? `<a class="save-link btn-mini" href="/api/sessions/${encodeURIComponent(item.sessionId)}/mp3" download="ace-auto-dj-${encodeURIComponent(item.sessionId)}.mp3">MP3</a>` : ""}
+            ${item.sessionId ? `<a class="save-link btn-mini" href="/api/sessions/${encodeURIComponent(item.sessionId)}/mp3" download="djendlace-${encodeURIComponent(item.sessionId)}.mp3">MP3</a>` : ""}
           </div>
           <span class="mono" style="color: var(--text-dim); font-size: 11px;">${item.time} · ${item.duration}s</span>
         </div>

@@ -24,8 +24,8 @@ from ace_auto_dj.adapters.web_server import create_server
 def build_parser() -> argparse.ArgumentParser:
     """Build the command-line argument parser."""
     parser = argparse.ArgumentParser(
-        prog="ace-auto-dj",
-        description="Endless Auto-DJ web app powered by local ACE Music V1 Flash.",
+        prog="djendlace",
+        description="DJEndlACE: Endless Auto-DJ web app powered by local ACE Music V1 Flash.",
     )
     parser.add_argument(
         "--host",
@@ -96,13 +96,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             server.ace_process = child
             bound_host, bound_port = server.server_address[:2]
             print(
-                f"ACE Auto-DJ listening on http://{bound_host}:{bound_port} "
+                f"DJEndlACE listening on http://{bound_host}:{bound_port} "
                 f"(proxying {config.ace_base_url})",
                 flush=True,
             )
             server.serve_forever()
     except KeyboardInterrupt:
-        print("\nShutting down ACE Auto-DJ.", flush=True)
+        print("\nShutting down DJEndlACE.", flush=True)
     finally:
         signal.signal(signal.SIGTERM, previous_sigterm)
     return 0

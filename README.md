@@ -1,89 +1,95 @@
 # DJEndlACE
 
-**Endless Harmonic Auto-DJ powered by local [ACE Music V1 Flash](https://github.com/ace-step/ACE-Step) & Web Audio.**
+**Let AI play the set. Take the decks whenever you want.**
 
-`DJEndlACE` is a local 2-deck DJ console and endless AI music mixer. It plans harmonic transitions around the Camelot Wheel, steps BPM smoothly, synthesizes upcoming tracks in the background without blocking playback, and gives you tactile hands-on DJ controls directly in the browser.
+Local 2-deck endless AI DJ powered by [ACE Music V1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash) and Web Audio.
 
----
+![DJEndlACE crossfades from Night Transit on Deck A to Amber Skyline on Deck B. The bass switches decks halfway through.](docs/crossfade.gif)
 
-## Features
+*Screen recording with two local WAV files (no sound). Watch the center fader during the six-second mix. At the halfway point, the bass moves to Deck B.*
 
-- **2-Deck Interactive Console (`DECK A` / `DECK B`)**
-  - **Vinyl Disc Scratching**: Grab and scrub either loaded platter with real-time forward/reverse audio grains.
-  - **Waveform Click-to-Seek**: Jump anywhere in a loaded track; visualizes crossfade zone, active beat loop, and cue point.
-  - **Per-Deck Controls**: `PLAY / PAUSE`, `CUE`, `SYNC` & `PITCH (±8%)`, bipolar `FILTER (LPF ↔ HPF)`, beat-synced `LOOP (4 / 8 / 16)`, and one-click `MP3` download.
-  - **Previous Track Retention (`PREV`)**: After mixing `Deck A → Deck B`, Deck A retains the previous track until the next generated track finishes loading, so you can blend back or scratch freely.
-- **Center Mixer**
-  - Live **Master Spectrum**, **Stereo VU Meters**, peak dB readout, and **Mix Countdown**.
-  - Interactive **Crossfader** with Equal-Power gain curves, **Auto Bass-Swap EQ (280 Hz)**, and manual **`A LOW CUT` / `B LOW CUT`** kill switches.
-- **AI DJ Vibe Steering**
-  - Above-the-fold quick bar for **Genre**, **Vocals** (`Yes` / `No` / `Auto`), **Target BPM**, **Track Length**, and unified **`Change Vibe` / `Queue` / `Play Next`** actions.
-  - Live **NOW PLAYING / UP NEXT / WHEN EDITS APPLY** status strip and **4,096-character** prompt + lyrics budget indicator.
-  - **Zero-VRAM Lyrics**: Genre-aware offline lyric generator with anti-repetition memory, plus optional **Gemini Flash** lyric generation when `GEMINI_API_KEY` is set.
-  - **Local Audio Support**: Drag and drop `.mp3` / `.wav` files to mix locally—even when ACE Music is offline.
-- **VRAM-Aware Lifecycle**
-  - Automatically starts local `acemusic serve` and cleanly stops it on `Ctrl+C` / `SIGTERM`.
-  - Preload grace window (8s) avoids wasted GPU generation when steering right after a track starts.
-  - Cancels in-flight ACE sessions via `POST /api/sessions/<id>/stop` on `STOP`, `Cancel Gen`, `Play Next`, and tab close—blocking overlapping submissions if the GPU is still busy.
+[Requirements](#requirements) · [Generate a set](#generate-a-set) · [Try without models](#try-without-models) · [Take the decks](#take-the-decks) · [Troubleshooting](#troubleshooting)
 
----
+## Requirements
 
-## Quick Start
+| Mode | Hardware / Runtime |
+| --- | --- |
+| **AI Auto-DJ (ACE Music)** | Apple Silicon Mac with **16 GB+ unified memory** (runs MLX 4-bit in `--staged` mode on 16 GB) or a GPU supported by [ACE Music V1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/main/docs/INSTALL.md), plus Python 3.12+, [uv](https://docs.astral.sh/uv/), and a Web Audio browser |
+| **Local tracks only (`--no-ace`)** | Any machine with Python 3.12+, `uv`, and a modern browser (no GPU or model download required) |
+| **Optional Gemini lyrics** | `GEMINI_API_KEY` or `GOOGLE_API_KEY` (uses Gemini Flash over HTTP, **0 local VRAM**) |
 
-### Prerequisites
-- Python 3.12+ and [`uv`](https://docs.astral.sh/uv/)
-- Local `acemusic` CLI installed (optional if using `--no-ace` with local audio files)
+## Generate a set
 
-### Run
+Install the [ACE Music CLI](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/main/docs/INSTALL.md) for your hardware, then run:
 
 ```bash
-uv run ace-auto-dj
+git clone https://github.com/kencan7749/DJEndlACE.git
+cd DJEndlACE
+uv run djendlace
 ```
 
-Open **http://127.0.0.1:8765** in your browser.
+Open [127.0.0.1:8765](http://127.0.0.1:8765) while the models warm up. DJEndlACE starts ACE Music on port `23765` if the default port is free, or reuses an existing service. **Ctrl+C** shuts down only the service it started.
 
-### Options
+### A first set to try
+
+1. Choose any genre and vocal setting, then press **START AUTO-DJ** once ACE shows **Ready**. Playback begins as soon as the opening track finishes generating, and the next track prepares in the background.
+2. While it plays, steer the set by picking a new genre or BPM and clicking **Change Vibe** (for upcoming tracks) or **Play Next** (to override the next track immediately).
+3. Grab the crossfader, scratch either vinyl, sweep the **FILTER**, or hit a beat **LOOP** whenever you want to take over. When you're done, the auto-mix keeps going seamlessly.
+
+The planner moves toward the target tempo by up to 4 BPM per generated track and chooses compatible keys on the Camelot wheel. A jump from 122 to 88 BPM takes several tracks. The generated audio can vary from the plan.
+
+## Try without models
+
+Want to test the mixer before installing ACE Music? Bring two MP3 or WAV files and start with `--no-ace`:
 
 ```bash
-# Run without auto-starting local ACE Music (local audio / external server mode)
-uv run ace-auto-dj --no-ace
-
-# Point to an external ACE Music server
-uv run ace-auto-dj --ace-url http://127.0.0.1:23765
-
-# Custom host and port
-uv run ace-auto-dj --host 127.0.0.1 --port 8765
-
-# Health check ACE Music reachability
-uv run ace-auto-dj --check
+uv run djendlace --no-ace
 ```
 
-### Optional: Gemini Flash Lyrics (Zero Local VRAM)
+1. Open [127.0.0.1:8765](http://127.0.0.1:8765) and drop both files into **Queue & Local Audio**. The browser decodes them locally.
+2. Set **AUTO CROSSFADE** to **6s**, leave **Auto Bass-Swap** on and click **START AUTO-DJ**.
+3. Deck A plays first. Let it reach the last six seconds for the automatic mix shown above, or press **MIX NOW** once Deck B shows **CUED**.
 
-Set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) before launching to generate bespoke song lyrics via Gemini Flash instead of the built-in offline generator:
+The `--no-ace` flag skips model startup. If an ACE service is already running, the console can still connect to it.
+
+## Take the decks
+
+| What you want | Control | What happens |
+| --- | --- | --- |
+| Change the direction of the set | **Change Vibe** | Updates future automatic requests. Keeps queued tracks in order. |
+| Add a one-off request | **Queue** | Appends a snapshot of your settings to the queue. |
+| Choose the very next track | **Play Next** | Replaces the upcoming selection. If generation is underway, requests cancellation first. |
+| Start the transition now | **Mix Now** | Crossfades to the cued deck. |
+| Bring the last track back | **PREV** | The outgoing deck keeps the previous track until the next one loads. |
+
+**On each deck**, drag the vinyl to scratch or click the waveform to seek. Use **CUE**, **SYNC**, **PITCH** (±8%), **FILTER** and 4-, 8- or 16-beat loops to shape the mix. The **MP3** link saves a generated track.
+
+**In the center**, the crossfader uses equal-power gain curves. Halfway through a fade, both decks are at about 71% gain. Auto Bass-Swap rolls the bass out of one deck as it brings it back on the other. Use **A LOW CUT** or **B LOW CUT** for manual control.
+
+## Lyrics and privacy
+
+With **Vocals → Yes**, blank lyrics use the built-in genre-aware English lyric writer. It runs locally without loading another language model. Choose **No** for an instrumental. The combined prompt and lyrics budget is 4,096 characters.
+
+If `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set in the server environment, automatic lyric requests can send the caption, tempo, key and duration to Google Gemini. The offline writer handles failed requests. Leave both variables unset to keep lyric writing local.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| **START AUTO-DJ** is disabled | Check the ACE status. While it warms up or handles another job, you can queue a local file first. |
+| The console opens but ACE is offline | Run `uv run djendlace --check` in a second terminal. This checks reachability. The console shows model readiness. Confirm `acemusic` is on your PATH. |
+| There is a gap between tracks | Generation can take longer than playback. Try **Prep Now** during the countdown, or queue a local track. |
+| The default UI port is taken | Start with `uv run djendlace --port 8766` and open [port 8766](http://127.0.0.1:8766). |
+
+For a separately managed ACE service, use `uv run djendlace --no-ace --ace-url http://127.0.0.1:23765`. Keep the console on loopback unless you have secured access to the proxy.
+
+## Development
 
 ```bash
-GEMINI_API_KEY=your_key_here uv run ace-auto-dj
-```
-
----
-
-## Development & Verification
-
-```bash
-# Python unit, property, and HTTP runtime tests
 uv run pytest
-
-# Browser mixer state-machine tests (Node.js)
 node --test tests/runtime/mixer.test.cjs
 ```
 
-### Architecture
+The Python suite includes HTTP tests that bind to loopback. The Node.js suite uses simulated Web Audio and ACE responses. Neither measures real-world generation speed or audio quality.
 
-```text
-src/ace_auto_dj/
-├── domain/        # Pure Camelot wheel, BPM ramp, EQ curves, offline lyrics
-├── application/   # AutoDjService facade & validated ACE API allowlist
-├── adapters/      # Threaded HTTP server, ACE process lifecycle, Gemini client, Web Audio UI
-└── entrypoints/   # CLI (ace-auto-dj)
-```
+See the [feature map](docs/feature-map.md) for implementation and test coverage, the [Web Audio mixer](src/ace_auto_dj/adapters/static/app.js) for playback, and the [domain logic](src/ace_auto_dj/domain/) for harmonic planning and lyrics.

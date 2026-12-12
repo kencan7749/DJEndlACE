@@ -16,6 +16,7 @@ dev = [
 ]
 
 [project.scripts]
+djendlace = "ace_auto_dj.entrypoints.cli:main"
 ace-auto-dj = "ace_auto_dj.entrypoints.cli:main"
 
 [tool.hatch.build.targets.wheel]
