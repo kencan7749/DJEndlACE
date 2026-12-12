@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ACE Auto-DJ — Endless Harmonic Mixer</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand-group">
+        <h1>ACE <span>Auto-DJ</span></h1>
+      </div>
+
+      <div class="transport-bar">
+        <button id="btn-start-stop" disabled class="btn btn-primary" type="button">
+          <span class="btn-dot"></span>
+          <span id="btn-start-stop-label">START AUTO-DJ</span>
+        </button>
+        <button id="btn-mix-now" class="btn btn-accent" type="button" disabled>
+          MIX NOW
+        </button>
+      </div>
+
+      <div class="status-cluster">
+        <div class="mini-slider">
+          <label for="master-volume">MASTER</label>
+          <input id="master-volume" type="range" min="0" max="100" value="85" />
+          <span id="master-volume-val" class="mono">85%</span>
+        </div>
+        <div id="ace-status-pill" class="status-pill status-checking">
+          <span class="pill-dot"></span>
+          <span id="ace-status-text">ACE · Checking…</span>
+        </div>
+      </div>
+    </header>
+
+    <section class="live-summary" aria-label="Session overview">
+      <div class="summary-slot">
+        <span class="summary-label mono">NOW PLAYING</span>
+        <span id="summary-now" class="summary-value">—</span>
+      </div>
+      <div class="summary-slot">
+        <span class="summary-label mono">UP NEXT</span>
+        <span id="summary-next" class="summary-value">—</span>
+      </div>
+      <div class="summary-slot">
+        <span class="summary-label mono">WHEN EDITS APPLY</span>
+        <span id="summary-apply" class="summary-value">Opening track</span>
+      </div>
+    </section>
+
+    <div class="feedback">
+      <div id="session-guide" role="status">Checking connection to ACE Music…</div>
+      <span id="elapsed" class="mono" aria-live="off"></span>
+      <button id="recheck" type="button" hidden>Recheck</button>
+    </div>
+
+    <main class="console-grid">
+      <section class="deck-card deck-a" id="deck-card-A">
+        <div class="deck-header">
+          <div class="deck-title-row">
+            <span class="deck-letter">DECK A</span>
+            <span id="deck-A-state" class="state-badge state-idle">EMPTY</span>
+          </div>
+          <div class="deck-telemetry">
+            <div class="tele-box">
+              <span class="tele-label">BPM</span>
+              <span id="deck-A-bpm" class="tele-value mono">--</span>
+            </div>
+            <div class="tele-box">
+              <span class="tele-label">KEY</span>
+              <span id="deck-A-key" class="tele-value">--</span>
+            </div>
+            <div class="tele-box camelot-box">
+              <span class="tele-label">CAMELOT</span>
+              <span id="deck-A-camelot" class="tele-value mono">--</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="turntable">
+          <div id="deck-A-vinyl" class="vinyl" role="slider" tabindex="0" aria-label="Deck A vinyl scratch platter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <span>ACE<br>A</span>
+          </div>
+          <div class="tonearm" aria-hidden="true"></div>
+          <span class="scratch-hint mono" aria-hidden="true">SCRATCH</span>
+        </div>
+
+        <div class="waveform-wrap">
+          <canvas id="deck-A-wave" class="waveform-canvas" title="Click to seek"></canvas>
+          <div class="waveform-overlay">
+            <span id="deck-A-time" class="mono time-readout">00:00 / 00:00</span>
+            <span id="deck-A-eq" class="eq-badge eq-full">LOW: FULL</span>
+          </div>
+        </div>
+
+        <div class="deck-controls">
+          <div class="deck-btn-row">
+            <button id="deck-A-play" class="btn-mini deck-play-btn" type="button" disabled>PLAY</button>
+            <button id="deck-A-cue" class="btn-mini" type="button" disabled>CUE</button>
+            <button id="deck-A-sync" class="btn-mini" type="button" disabled>SYNC</button>
+            <div class="loop-group" role="group" aria-label="Deck A beat loop">
+              <button class="btn-mini loop-btn" data-deck="A" data-loop="4" type="button" disabled>4</button>
+              <button class="btn-mini loop-btn" data-deck="A" data-loop="8" type="button" disabled>8</button>
+              <button class="btn-mini loop-btn" data-deck="A" data-loop="16" type="button" disabled>16</button>
+            </div>
+            <a id="deck-A-save" class="btn-mini save-link" href="#" download hidden>MP3</a>
+          </div>
+          <div class="deck-knobs-row">
+            <div class="knob-group">
+              <div class="control-label-row">
+                <label for="deck-A-filter">FILTER</label>
+                <span id="deck-A-filter-val" class="mono">FLAT</span>
+              </div>
+              <input id="deck-A-filter" type="range" min="-100" max="100" step="1" value="0" title="Left: LPF, Center: Flat, Right: HPF (double-click to reset)" />
+            </div>
+            <div class="knob-group">
+              <div class="control-label-row">
+                <label for="deck-A-pitch">PITCH</label>
+                <span id="deck-A-pitch-val" class="mono">0.0%</span>
+              </div>
+              <input id="deck-A-pitch" type="range" min="-8" max="8" step="0.5" value="0" title="Pitch ±8% (double-click to reset)" />
+            </div>
+          </div>
+        </div>
+
+        <div class="deck-footer">
+          <p id="deck-A-caption" class="deck-caption">—</p>
+          <details id="deck-A-instructions" class="instructions" hidden>
+            <summary>View generation prompt</summary>
+            <p id="deck-A-prompt"></p>
+          </details>
+          <div class="deck-meta-row">
+            <span id="deck-A-transition" class="transition-chip">--</span>
+            <span id="deck-A-gain" class="mono gain-readout">GAIN 0%</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="mixer-center">
+        <div class="spectrum-card">
+          <div class="section-mini-header">
+            <span>MASTER SPECTRUM</span>
+            <span id="master-db" class="mono">−∞ dB</span>
+          </div>
+          <canvas id="spectrum-canvas" class="spectrum-canvas"></canvas>
+          <div class="spectrum-bands mono" aria-hidden="true">
+            <span>SUB</span>
+            <span>LOW</span>
+            <span>MID</span>
+            <span>HIGH</span>
+          </div>
+          <div class="vu-meters" aria-hidden="true">
+            <div class="vu-row">
+              <span class="mono">L</span>
+              <div class="vu-track"><div id="vu-left" class="vu-fill"></div></div>
+            </div>
+            <div class="vu-row">
+              <span class="mono">R</span>
+              <div class="vu-track"><div id="vu-right" class="vu-fill"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pipeline-card">
+          <div class="section-mini-header">
+            <span id="mix-status-label" role="status" class="mono accent-text">STANDBY</span>
+            <span id="mix-countdown" class="mono countdown-readout">--:--</span>
+          </div>
+          <div class="gen-progress-header">
+            <span id="gen-stage" class="stage-label">Idle</span>
+            <span id="gen-pct" class="mono">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="gen-bar" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <div class="pipeline-actions">
+            <button id="btn-prep-now" class="btn-mini" type="button" hidden>Prep Now</button>
+            <button id="btn-cancel-gen" class="btn-mini" type="button" hidden>Cancel Gen</button>
+          </div>
+        </div>
+
+        <div class="crossfader-card">
+          <div class="section-mini-header">
+            <span class="deck-a-text">DECK A</span>
+            <span id="bass-swap-indicator" class="bass-pill">BASS-SWAP EQ</span>
+            <span class="deck-b-text">DECK B</span>
+          </div>
+
+          <div class="xfader-control">
+            <div class="xfader-ticks" aria-hidden="true">
+              <span></span><span></span><span class="mid"></span><span></span><span></span>
+            </div>
+            <input id="crossfader" class="xfader-input" type="range" min="0" max="100" value="0" aria-label="Crossfader Deck A to Deck B" />
+          </div>
+
+          <div class="eq-kill-row">
+            <button id="btn-kill-a" class="kill-btn" type="button" aria-pressed="false">A LOW CUT</button>
+            <label class="toggle-chip">
+              <input id="bass-swap-toggle" type="checkbox" checked />
+              <span>Auto Bass-Swap</span>
+            </label>
+            <button id="btn-kill-b" class="kill-btn" type="button" aria-pressed="false">B LOW CUT</button>
+          </div>
+
+          <div class="mixer-controls-row">
+            <div class="control-group compact">
+              <div class="control-label-row">
+                <label for="crossfade-sec">AUTO CROSSFADE</label>
+                <span id="crossfade-sec-val" class="mono">10s</span>
+              </div>
+              <input id="crossfade-sec" type="range" min="4" max="18" step="1" value="10" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="deck-card deck-b" id="deck-card-B">
+        <div class="deck-header">
+          <div class="deck-title-row">
+            <span class="deck-letter">DECK B</span>
+            <span id="deck-B-state" class="state-badge state-idle">EMPTY</span>
+          </div>
+          <div class="deck-telemetry">
+            <div class="tele-box">
+              <span class="tele-label">BPM</span>
+              <span id="deck-B-bpm" class="tele-value mono">--</span>
+            </div>
+            <div class="tele-box">
+              <span class="tele-label">KEY</span>
+              <span id="deck-B-key" class="tele-value">--</span>
+            </div>
+            <div class="tele-box camelot-box">
+              <span class="tele-label">CAMELOT</span>
+              <span id="deck-B-camelot" class="tele-value mono">--</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="turntable">
+          <div id="deck-B-vinyl" class="vinyl" role="slider" tabindex="0" aria-label="Deck B vinyl scratch platter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <span>ACE<br>B</span>
+          </div>
+          <div class="tonearm" aria-hidden="true"></div>
+          <span class="scratch-hint mono" aria-hidden="true">SCRATCH</span>
+        </div>
+
+        <div class="waveform-wrap">
+          <canvas id="deck-B-wave" class="waveform-canvas" title="Click to seek"></canvas>
+          <div class="waveform-overlay">
+            <span id="deck-B-time" class="mono time-readout">00:00 / 00:00</span>
+            <span id="deck-B-eq" class="eq-badge eq-full">LOW: FULL</span>
+          </div>
+        </div>
+
+        <div class="deck-controls">
+          <div class="deck-btn-row">
+            <button id="deck-B-play" class="btn-mini deck-play-btn" type="button" disabled>PLAY</button>
+            <button id="deck-B-cue" class="btn-mini" type="button" disabled>CUE</button>
+            <button id="deck-B-sync" class="btn-mini" type="button" disabled>SYNC</button>
+            <div class="loop-group" role="group" aria-label="Deck B beat loop">
+              <button class="btn-mini loop-btn" data-deck="B" data-loop="4" type="button" disabled>4</button>
+              <button class="btn-mini loop-btn" data-deck="B" data-loop="8" type="button" disabled>8</button>
+              <button class="btn-mini loop-btn" data-deck="B" data-loop="16" type="button" disabled>16</button>
+            </div>
+            <a id="deck-B-save" class="btn-mini save-link" href="#" download hidden>MP3</a>
+          </div>
+          <div class="deck-knobs-row">
+            <div class="knob-group">
+              <div class="control-label-row">
+                <label for="deck-B-filter">FILTER</label>
+                <span id="deck-B-filter-val" class="mono">FLAT</span>
+              </div>
+              <input id="deck-B-filter" type="range" min="-100" max="100" step="1" value="0" title="Left: LPF, Center: Flat, Right: HPF (double-click to reset)" />
+            </div>
+            <div class="knob-group">
+              <div class="control-label-row">
+                <label for="deck-B-pitch">PITCH</label>
+                <span id="deck-B-pitch-val" class="mono">0.0%</span>
+              </div>
+              <input id="deck-B-pitch" type="range" min="-8" max="8" step="0.5" value="0" title="Pitch ±8% (double-click to reset)" />
+            </div>
+          </div>
+        </div>
+
+        <div class="deck-footer">
+          <p id="deck-B-caption" class="deck-caption">—</p>
+          <details id="deck-B-instructions" class="instructions" hidden>
+            <summary>View generation prompt</summary>
+            <p id="deck-B-prompt"></p>
+          </details>
+          <div class="deck-meta-row">
+            <span id="deck-B-transition" class="transition-chip">--</span>
+            <span id="deck-B-gain" class="mono gain-readout">GAIN 0%</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <section class="vibe-bar" aria-label="AI DJ quick controls">
+      <div class="vibe-bar-row">
+        <div class="vibe-bar-group vibe-genres">
+          <div id="genre-label" class="field-label">GENRE</div>
+          <div class="genre-inline">
+            <div id="preset-grid" class="preset-grid" role="group" aria-labelledby="genre-label"></div>
+            <select id="more-genres" aria-label="More genres" hidden>
+              <option value="">More genres…</option>
+            </select>
+          </div>
+        </div>
+
+        <fieldset class="vibe-bar-group vibe-vocals">
+          <legend>Vocals</legend>
+          <label><input type="radio" name="voice" value="yes">Yes</label>
+          <label><input type="radio" name="voice" value="no">No</label>
+          <label><input type="radio" name="voice" value="auto" checked>Auto</label>
+        </fieldset>
+
+        <div class="vibe-bar-group vibe-sliders">
+          <div class="control-group compact">
+            <div class="control-label-row">
+              <label for="target-bpm">TARGET BPM</label>
+              <span id="target-bpm-val" class="mono accent-text">122 BPM</span>
+            </div>
+            <input id="target-bpm" type="range" min="70" max="175" step="1" value="122" />
+          </div>
+          <div class="control-group compact">
+            <div class="control-label-row">
+              <label for="track-duration">LENGTH</label>
+              <span id="track-duration-val" class="mono">90s</span>
+            </div>
+            <input id="track-duration" type="range" min="60" max="150" step="5" value="90" />
+          </div>
+        </div>
+
+        <div class="vibe-bar-actions">
+          <div class="actions">
+            <button id="steer" type="button" disabled>Change Vibe</button>
+            <button id="enqueue" type="button">Queue</button>
+            <button id="replace" type="button" disabled>Play Next</button>
+          </div>
+          <div class="vibe-bar-meta">
+            <span id="next-plan-preview" class="preview-pill mono">Target 122 BPM · 90s</span>
+            <span id="text-budget" class="mono text-budget">0 / 4096 chars</span>
+          </div>
+        </div>
+      </div>
+      <p id="notice" role="status"></p>
+    </section>
+
+    <section class="lower-grid">
+      <div class="panel vibe-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Prompt &amp; Lyrics</h2>
+            <p class="panel-sub">Optional mood notes and custom lyrics applied when you click Change Vibe, Queue, or Play Next.</p>
+          </div>
+        </div>
+        <div class="prompt-stack">
+          <details>
+            <summary>Custom vibe note (optional)</summary>
+            <label for="vibe-caption">Add mood, instruments, or texture on top of the selected genre.</label>
+            <div class="lyrics-toolbar">
+              <button id="btn-gen-vibe" class="btn-mini" type="button">Generate Example</button>
+              <button id="btn-clear-vibe" class="btn-mini" type="button">Clear</button>
+              <span id="vibe-example-badge" class="mono hint-text">Optional mood &amp; texture</span>
+            </div>
+            <textarea id="vibe-caption" rows="2" placeholder="e.g., late-night rooftop vibe with lush Rhodes piano"></textarea>
+          </details>
+          <details id="lyrics-details" hidden>
+            <summary>Lyrics (leave blank for fresh auto lyrics per track)</summary>
+            <div class="lyrics-toolbar">
+              <button id="btn-gen-lyrics" class="btn-mini" type="button">Generate Lyrics</button>
+              <button id="btn-clear-lyrics" class="btn-mini" type="button">Clear</button>
+              <span id="lyrics-source-badge" class="mono hint-text">Fresh per track</span>
+            </div>
+            <textarea id="vibe-lyrics" aria-label="Lyrics" rows="4" placeholder="Enter lyrics in any language, or click Generate Lyrics to preview"></textarea>
+          </details>
+        </div>
+      </div>
+
+      <div class="panel history-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Queue &amp; Local Audio</h2>
+            <p class="panel-sub">Queued tracks and dropped files play in order before auto-mix resumes.</p>
+          </div>
+        </div>
+        <ol id="queue"></ol>
+        <label id="drop" for="audio-files">Drop audio files here or click to browse (.mp3, .wav)
+          <input type="file" id="audio-files" accept="audio/*,.mp3,.wav" multiple>
+        </label>
+        <div class="panel-header">
+          <div>
+            <h2>Setlist History</h2>
+            <p class="panel-sub">Tracks played in this session</p>
+          </div>
+          <span id="history-count" class="mono count-badge">0 TRACKS</span>
+        </div>
+        <div id="setlist-list" class="setlist-list">
+          <div class="empty-history">Played tracks appear here in reverse order.</div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

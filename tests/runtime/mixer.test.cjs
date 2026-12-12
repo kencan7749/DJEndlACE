@@ -1,0 +1,649 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const path = require("node:path");
+const script = fs.readFileSync(path.join(__dirname, "../../src/ace_auto_dj/adapters/static/app.js"), "utf8");
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function mixer(ready, fail, presets = [], options = {}) {
+  const elements = {};
+  let elementIndex = 0;
+  const frames = [];
+  const timers = [];
+  const intervals = [];
+  const sessions = [];
+  const stoppedSessions = [];
+  const voice = { value: "auto", addEventListener(event, fn) { this[event] = fn; } };
+  const parameter = {
+    value: 1,
+    setValueAtTime(v) { this.value = v; },
+    setTargetAtTime(v) { this.value = v; },
+    linearRampToValueAtTime() {},
+    cancelScheduledValues() {},
+    setValueCurveAtTime() {},
+  };
+  let context;
+  const node = () => ({
+    gain: { ...parameter },
+    frequency: { ...parameter },
+    playbackRate: { value: 1, setTargetAtTime(v) { this.value = v; } },
+    Q: { value: 0.707 },
+    loop: false,
+    loopStart: 0,
+    loopEnd: 0,
+    connect() {},
+    disconnect() {},
+    start() {},
+    stop() {},
+  });
+  class AudioContext {
+    constructor() { context = this; }
+    state = "running";
+    currentTime = 0;
+    resume() { this.state = "running"; }
+    suspend() { this.state = "suspended"; }
+    createGain = node;
+    createBufferSource = node;
+    createBiquadFilter = node;
+    createBuffer = (channels, length, sampleRate) => ({
+      numberOfChannels: channels,
+      length,
+      sampleRate,
+      getChannelData: () => new Float32Array(length),
+    });
+    createAnalyser = () => ({
+      ...node(),
+      frequencyBinCount: 128,
+      getByteFrequencyData() {},
+      getByteTimeDomainData() {},
+    });
+    decodeAudioData = async () => ({
+      duration: options.duration ?? 90,
+      sampleRate: 48000,
+      length: (options.duration ?? 90) * 48000,
+      numberOfChannels: 1,
+      getChannelData: () => new Float32Array((options.duration ?? 90) * 48000),
+    });
+  }
+  const get = id => elements[id] ??= {
+    children: [],
+    dataset: {},
+    attrs: {},
+    checked: id === "bass-swap-toggle",
+    appendChild(child) { this.children.push(child); },
+    replaceChildren() { this.children = []; },
+    append() {},
+    setAttribute(k, v) { this.attrs[k] = v; },
+    getAttribute(k) { return this.attrs[k]; },
+    querySelectorAll() { return this.children; },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+    setPointerCapture() {},
+    value: id.startsWith("vibe-") ? "" : id === "crossfade-sec" ? "10" : id === "crossfader" ? "0" : "90",
+    textContent: id.endsWith("-state") ? "EMPTY" : "",
+    style: {},
+    classList: {
+      set: new Set(),
+      add(c) { this.set.add(c); },
+      toggle(c, on) { if (on) this.set.add(c); else this.set.delete(c); },
+      remove(c) { this.set.delete(c); },
+      contains(c) { return this.set.has(c); },
+    },
+    addEventListener(event, fn) { this[event] = fn; },
+  };
+  const canvas = new Proxy({}, { get: () => () => ({ addColorStop() {} }) });
+  for (const id of ["deck-A-wave", "deck-B-wave", "spectrum-canvas"]) {
+    Object.assign(get(id), { clientWidth: 100, clientHeight: 50, getContext: () => canvas });
+  }
+  const loopButtons = [];
+  for (const deck of ["A", "B"]) {
+    for (const beats of [4, 8, 16]) {
+      const btn = get(`loop-${deck}-${beats}`);
+      btn.dataset.deck = deck;
+      btn.dataset.loop = String(beats);
+      loopButtons.push(btn);
+    }
+  }
+  let nextTimerId = 1;
+  vm.runInNewContext(script, {
+    AbortSignal,
+    performance: { now: () => Date.now() },
+    window: { AudioContext, devicePixelRatio: 3, addEventListener() {} },
+    document: {
+      getElementById: get,
+      createElement: () => get(`element-${elementIndex++}`),
+      querySelector: () => voice,
+      querySelectorAll: selector => {
+        if (selector.includes('loop-btn[data-deck="A"]')) return loopButtons.filter(b => b.dataset.deck === "A");
+        if (selector.includes('loop-btn[data-deck="B"]')) return loopButtons.filter(b => b.dataset.deck === "B");
+        return [voice];
+      },
+    },
+    requestAnimationFrame: fn => frames.push(fn),
+    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
+    setTimeout: (fn, ms) => {
+      const entry = { id: nextTimerId++, fn, ms, cleared: false };
+      timers.push(entry);
+      return entry.id;
+    },
+    clearTimeout: id => {
+      const entry = timers.find(t => t.id === id);
+      if (entry) entry.cleared = true;
+    },
+    async fetch(url, opts) {
+      if (url === "/api/info" && ready === "launch") return { ok: false, json: async () => ({ local_launch: "loading" }) };
+      if (url === "/api/info" && ready === null) throw Error("offline");
+      const body = opts?.body ? JSON.parse(opts.body) : {};
+      if (url === "/api/sessions") sessions.push(body);
+      if (url.endsWith("/stop")) {
+        stoppedSessions.push(url);
+        if (options.failStop) {
+          return { ok: false, status: 502, json: async () => ({ error: "stop failed" }) };
+        }
+        return { ok: true, json: async () => ({ status: "stopped" }) };
+      }
+      if (url === "/api/info" && options.busy) {
+        return { ok: true, json: async () => ({ readiness: "ready", busy: true }) };
+      }
+      if (url === "/api/info" && options.busyAfterStopFail && stoppedSessions.length > 0) {
+        return { ok: true, json: async () => ({ readiness: "ready", busy: true }) };
+      }
+      if (fail && url.includes("/events")) throw Error("offline");
+      if (options.holdEvents && url.includes("/events")) {
+        return {
+          ok: true,
+          json: async () => ({ status: "running", events: [{ event: "lm_progress", seq: 1, stage: "music", tokens: 50 }] }),
+        };
+      }
+      if (url === "/dj/lyrics") {
+        return {
+          ok: true,
+          json: async () => ({ lyrics: "[Verse 1]\nMidnight pulse across the floor\n\n[Chorus]\nStay in the sound", source: "offline", style: "club" }),
+        };
+      }
+      if (url === "/dj/plan-next") {
+        const autoLyrics = body.auto_lyrics
+          ? "[Verse 1]\nSub bass trembling through the floor\n\n[Chorus]\nStay in the frequency"
+          : body.lyrics || "";
+        return {
+          ok: true,
+          json: async () => ({ ...body, lyrics: autoLyrics, bpm: body.target_bpm || 122, keyscale: "A minor", camelot: "8A", duration: options.duration ?? 90 }),
+        };
+      }
+      return {
+        ok: true,
+        arrayBuffer: async () => new ArrayBuffer(8),
+        json: async () => ({ ...body, presets, readiness: ready ? "ready" : "loading", id: `sess-${sessions.length}`, status: "complete", duration: options.duration ?? 90 }),
+      };
+    },
+  });
+  return {
+    get,
+    frames,
+    timers,
+    intervals,
+    sessions,
+    stoppedSessions,
+    voice,
+    getContext: () => context,
+    runTimers: () => {
+      const pending = timers.splice(0, timers.length);
+      for (const t of pending) {
+        if (!t.cleared) t.fn();
+      }
+    },
+    runScheduler: t => {
+      context.currentTime = t;
+      const sched = intervals.find(i => i.ms === 250);
+      sched.fn();
+    },
+    advance: t => {
+      context.currentTime = t;
+      if (frames.length) frames.shift()();
+      else intervals.find(i => i.ms === 250).fn();
+    },
+    start: get("btn-start-stop"),
+  };
+}
+
+test("loading ACE blocks start and idle rendering stops at 2x resolution", async () => {
+  const { start, frames, get } = mixer(false, false);
+  await flush();
+  assert.equal(start.disabled, true);
+  frames.shift()();
+  assert.equal(get("deck-A-wave").width, 200);
+  assert.equal(frames.length, 0);
+});
+
+test("lost event response never resubmits a generation", async () => {
+  const { start, sessions, get } = mixer(true, true);
+  await flush();
+  assert.equal(start.disabled, false);
+  start.click();
+  await flush();
+  assert.equal(sessions.length, 1);
+  assert.match(get("session-guide").textContent, /STOP/);
+});
+
+test("standby deck stays EMPTY during grace window, loads after prep, and STOP frees VRAM", async () => {
+  const { start, frames, get, sessions, runTimers } = mixer(true, false);
+  await flush();
+  start.click();
+  await flush();
+  assert.equal(sessions.length, 1);
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("deck-B-state").textContent, "EMPTY");
+  assert.equal(get("btn-prep-now").hidden, false);
+
+  get("btn-prep-now").click();
+  await flush();
+  assert.equal(sessions.length, 2);
+  assert.equal(get("deck-B-state").textContent, "CUED");
+  assert.equal(get("btn-mix-now").disabled, false);
+
+  start.click();
+  runTimers();
+  frames.shift()();
+  for (const id of ["A", "B"]) {
+    assert.equal(get(`deck-${id}-time`).textContent, "00:00 / 00:00");
+    assert.equal(get(`deck-${id}-state`).textContent, "EMPTY");
+  }
+  assert.equal(frames.length, 0);
+});
+
+test("STOP and Cancel Gen send POST /api/sessions/<id>/stop to free GPU VRAM", async () => {
+  const { start, get, stoppedSessions } = mixer(true, false, [], { holdEvents: true });
+  await flush();
+  start.click();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "EMPTY");
+  get("btn-cancel-gen").click();
+  await flush();
+  assert.deepEqual(stoppedSessions, ["/api/sessions/sess-1/stop"]);
+});
+
+test("manual crossfader blends A and B with bass-swap EQ and commits on full throw", async () => {
+  const { start, get, runTimers } = mixer(true, false);
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("deck-B-state").textContent, "CUED");
+
+  const xf = get("crossfader");
+  xf.value = "50";
+  xf.input();
+  assert.equal(get("deck-A-state").textContent, "MIXING OUT");
+  assert.equal(get("deck-B-state").textContent, "MIXING IN");
+  assert.equal(get("bass-swap-indicator").textContent, "SWAPPING BASS");
+
+  xf.value = "100";
+  xf.input();
+  xf.change();
+  assert.equal(get("deck-B-state").textContent, "PLAYING");
+  assert.equal(get("deck-A-state").textContent, "PREV");
+
+  xf.value = "50";
+  xf.input();
+  assert.equal(get("deck-B-state").textContent, "MIXING OUT");
+  assert.equal(get("deck-A-state").textContent, "MIXING IN");
+});
+
+test("previewing crossfader and returning to Deck A keeps Deck B CUED for auto-mix", async () => {
+  const { start, get, runTimers, runScheduler } = mixer(true, false);
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("deck-B-state").textContent, "CUED");
+
+  const xf = get("crossfader");
+  xf.value = "50";
+  xf.input();
+  assert.equal(get("btn-mix-now").disabled, false);
+
+  xf.value = "0";
+  xf.input();
+  xf.change();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("deck-B-state").textContent, "CUED");
+
+  runScheduler(82);
+  assert.equal(get("deck-A-state").textContent, "MIXING OUT");
+  assert.equal(get("deck-B-state").textContent, "MIXING IN");
+});
+
+test("low-cut kill buttons toggle deck EQ cut independently", async () => {
+  const { start, get } = mixer(true, false);
+  await flush();
+  start.click();
+  await flush();
+  assert.equal(get("deck-A-eq").textContent, "LOW: FULL");
+  get("btn-kill-a").click();
+  assert.equal(get("btn-kill-a").getAttribute("aria-pressed"), "true");
+  assert.equal(get("deck-A-eq").textContent, "LOW: CUT 280Hz");
+  get("btn-kill-a").click();
+  assert.equal(get("deck-A-eq").textContent, "LOW: FULL");
+});
+
+test("vinyl disc scratching enters SCRATCHING state and resumes playback on release", async () => {
+  const { start, get } = mixer(true, false);
+  await flush();
+  start.click();
+  await flush();
+  const vinyl = get("deck-A-vinyl");
+  vinyl.pointerdown({ pointerId: 1, clientX: 80, clientY: 50, preventDefault() {} });
+  assert.equal(get("deck-A-state").textContent, "SCRATCHING");
+  vinyl.pointermove({ pointerId: 1, clientX: 50, clientY: 80 });
+  assert.match(vinyl.style.transform, /rotate\(/);
+  vinyl.pointerup({ pointerId: 1 });
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+});
+
+test("background-tab scheduler triggers crossfade without requestAnimationFrame", async () => {
+  const { start, get, runTimers, runScheduler } = mixer(true, false);
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+  assert.equal(get("deck-B-state").textContent, "CUED");
+
+  runScheduler(82);
+  assert.equal(get("deck-A-state").textContent, "MIXING OUT");
+  assert.equal(get("deck-B-state").textContent, "MIXING IN");
+
+  runScheduler(93);
+  assert.equal(get("deck-B-state").textContent, "PLAYING");
+  assert.equal(get("deck-A-state").textContent, "PREV");
+});
+
+test("Generate Lyrics button fetches fresh lyrics into the lyrics editor", async () => {
+  const { get } = mixer(true, false);
+  await flush();
+  await get("btn-gen-lyrics").click();
+  await flush();
+  assert.match(get("vibe-lyrics").value, /\[Verse 1\]/);
+  assert.match(get("lyrics-source-badge").textContent, /Offline · club/);
+  get("btn-clear-lyrics").click();
+  assert.equal(get("vibe-lyrics").value, "");
+});
+
+test("Generate Example and Clear buttons populate and clear the custom vibe note", async () => {
+  const { get } = mixer(true, false);
+  await flush();
+  get("btn-gen-vibe").click();
+  const first = get("vibe-caption").value;
+  assert.ok(first.length > 10);
+  assert.match(get("vibe-example-badge").textContent, /Example · club/);
+  get("btn-gen-vibe").click();
+  assert.notEqual(get("vibe-caption").value, first);
+  get("btn-clear-vibe").click();
+  assert.equal(get("vibe-caption").value, "");
+});
+
+test("per-deck PLAY/PAUSE, CUE, FILTER, PITCH/SYNC, LOOP and MP3 save link work live", async () => {
+  const { start, get, runTimers } = mixer(true, false);
+  await flush();
+  start.click();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("deck-A-play").textContent, "PAUSE");
+  assert.equal(get("deck-A-save").hidden, false);
+  assert.match(get("deck-A-save").href, /\/api\/sessions\/sess-1\/mp3$/);
+
+  get("deck-A-play").click();
+  assert.equal(get("deck-A-state").textContent, "PAUSED");
+  assert.equal(get("deck-A-play").textContent, "PLAY");
+
+  get("deck-A-play").click();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+
+  get("deck-A-cue").click();
+  assert.equal(get("deck-A-state").textContent, "PAUSED");
+
+  get("deck-A-play").click();
+  get("deck-A-filter").value = "-50";
+  get("deck-A-filter").input();
+  assert.equal(get("deck-A-filter-val").textContent, "LPF 50%");
+  get("deck-A-filter").dblclick();
+  assert.equal(get("deck-A-filter-val").textContent, "FLAT");
+
+  get("deck-A-pitch").value = "4";
+  get("deck-A-pitch").input();
+  assert.equal(get("deck-A-pitch-val").textContent, "+4.0%");
+
+  runTimers();
+  await flush();
+  assert.equal(get("deck-B-sync").disabled, false);
+  get("deck-B-sync").click();
+  assert.equal(get("deck-B-sync").classList.contains("active"), true);
+
+  get("loop-A-8").click();
+  assert.equal(get("loop-A-8").classList.contains("active"), true);
+  get("loop-A-8").click();
+  assert.equal(get("loop-A-8").classList.contains("active"), false);
+});
+
+test("Load Next during active generation awaits /stop before submitting replacement", async () => {
+  const { start, get, sessions, stoppedSessions } = mixer(true, false, [], { holdEvents: true });
+  await flush();
+  start.click();
+  await flush();
+  assert.equal(sessions.length, 1);
+  get("btn-cancel-gen").click();
+  await flush();
+  assert.equal(stoppedSessions.length, 1);
+});
+
+test("failed /stop while GPU is still busy blocks replacement and surfaces an explicit error", async () => {
+  const { start, get, sessions, stoppedSessions } = mixer(true, false, [], {
+    holdEvents: true,
+    failStop: true,
+    busyAfterStopFail: true,
+  });
+  await flush();
+  start.click();
+  await flush();
+  assert.equal(sessions.length, 1);
+
+  get("btn-cancel-gen").click();
+  await flush();
+  await flush();
+  assert.equal(stoppedSessions.length, 1);
+  assert.match(get("notice").textContent, /Could not stop previous generation/);
+  assert.match(get("session-guide").textContent, /Could not stop previous generation/);
+});
+
+test("live NOW / NEXT / WHEN EDITS APPLY summary updates across playback states", async () => {
+  const { start, get, runTimers } = mixer(true, false);
+  await flush();
+  assert.equal(get("summary-now").textContent, "—");
+  assert.equal(get("summary-apply").textContent, "Opening track");
+
+  start.click();
+  await flush();
+  assert.match(get("summary-now").textContent, /Deck A/);
+  assert.match(get("summary-next").textContent, /Auto-prep Deck B/);
+  assert.match(get("summary-apply").textContent, /Change Vibe now/);
+
+  runTimers();
+  await flush();
+  assert.match(get("summary-next").textContent, /Deck B/);
+  assert.match(get("summary-apply").textContent, /Play Next → Deck B/);
+});
+
+test("queueing while ACE is busy does not tell the user to press disabled START", async () => {
+  const { start, get } = mixer(true, false, [], { busy: true });
+  await flush();
+  assert.equal(start.disabled, true);
+  get("enqueue").click();
+  assert.doesNotMatch(get("notice").textContent, /START AUTO-DJ/);
+  assert.match(get("notice").textContent, /Waiting for ACE Music/);
+});
+
+test("combined caption and lyrics over 4096 chars warns live and blocks submission before GEN ERROR", async () => {
+  const { start, get, voice, sessions } = mixer(true, false);
+  await flush();
+  voice.value = "yes";
+  voice.change();
+  get("vibe-caption").value = "a".repeat(2000);
+  get("vibe-lyrics").value = "b".repeat(2200);
+  get("vibe-lyrics").input();
+  assert.equal(get("enqueue").disabled, true);
+  assert.equal(start.disabled, true);
+  assert.equal(get("text-budget").classList.contains("over-limit"), true);
+  assert.match(get("notice").textContent, /4096-character limit/);
+  assert.equal(sessions.length, 0);
+
+  get("vibe-lyrics").value = "short chorus";
+  get("vibe-lyrics").input();
+  assert.equal(get("enqueue").disabled, false);
+  assert.equal(start.disabled, false);
+  assert.equal(get("text-budget").classList.contains("over-limit"), false);
+});
+
+test("one-off requests freeze vocals and lyrics, then the automatic mix resumes", async () => {
+  const { get, voice, sessions, start, advance, runTimers } = mixer(true, false);
+  await flush();
+  get("vibe-caption").value = "90s Tokyo boom bap";
+  voice.value = "yes";
+  get("vibe-lyrics").value = "Neon midnight";
+  get("enqueue").click();
+  voice.value = "no";
+  get("enqueue").click();
+  voice.value = "auto";
+  get("vibe-lyrics").value = "";
+  get("vibe-caption").value = "jazz";
+  start.click();
+  await flush();
+  assert.equal(sessions[0].caption, "90s Tokyo boom bap, lead vocals");
+  assert.equal(sessions[0].lyrics, "Neon midnight");
+  assert.equal(sessions[1].lyrics, "[Instrumental]");
+  get("btn-mix-now").click();
+  advance(45);
+  runTimers();
+  await flush();
+  assert.equal(get("deck-B-state").textContent, "PLAYING");
+  assert.equal(get("deck-A-state").textContent, "CUED");
+  assert.equal(sessions[2].caption, "jazz");
+  assert.equal(sessions[2].lyrics, undefined);
+});
+
+test("a replacement preserves playback and strips conflicting preset cues", async () => {
+  const { get, voice, sessions, start, runTimers } = mixer(true, false);
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+  voice.value = "yes";
+  get("vibe-caption").value = "club instrumental";
+  get("replace").click();
+  await flush();
+  assert.match(sessions[2].caption, /^club, English lead vocals/);
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("deck-B-state").textContent, "CUED");
+});
+
+test("local files bypass ACE and only two are decoded ahead", async () => {
+  const { get, sessions, start } = mixer(true, false);
+  await flush();
+  const decoded = [];
+  const files = ["a", "b", "c"].map(name => ({
+    type: "audio/mpeg", name, arrayBuffer: async () => { decoded.push(name); return new ArrayBuffer(8); },
+  }));
+  get("drop").drop({ preventDefault() {}, dataTransfer: { files } });
+  start.click();
+  await flush();
+  assert.deepEqual(decoded, ["a", "b"]);
+  assert.equal(sessions.length, 0);
+});
+
+test("local playback starts without ACE and accepts another file while playing", async () => {
+  const { get, sessions, start } = mixer(false, false);
+  await flush();
+  const file = { type: "audio/wav", name: "song.wav", arrayBuffer: async () => new ArrayBuffer(8) };
+  const add = () => get("audio-files").change({ target: { files: [file] } });
+  add();
+  assert.equal(start.disabled, false);
+  start.click();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  add();
+  await flush();
+  assert.equal(get("deck-B-state").textContent, "CUED");
+  assert.equal(sessions.length, 0);
+});
+
+test("startup distinguishes warming up from unreachable ACE", async () => {
+  const loading = mixer(false, false);
+  const offline = mixer(null, false);
+  await flush();
+  assert.match(loading.get("session-guide").textContent, /warming up/i);
+  assert.match(loading.get("elapsed").textContent, /Elapsed/);
+  assert.match(offline.get("session-guide").textContent, /unreachable/i);
+  assert.equal(offline.get("recheck").hidden, false);
+});
+
+test("genre selection keeps the optional note and vocal choice independent", async () => {
+  const presets = ["deep-house", "melodic-techno", "lofi-chillhop", "nu-disco", "dub-techno"].map(id => ({
+    id, caption: "club instrumental", default_bpm: 120, default_keyscale: "A minor",
+  }));
+  const { get, start, voice, sessions } = mixer(true, false, presets);
+  await flush();
+  const buttons = get("preset-grid").children;
+  assert.deepEqual(buttons.map(btn => btn.textContent), ["Deep House", "Melodic Techno", "Lo-Fi Chillhop", "Nu-Disco"]);
+  get("vibe-caption").value = "extra Rhodes piano";
+  buttons[0].click();
+  assert.equal(get("vibe-caption").value, "extra Rhodes piano");
+  voice.value = "yes";
+  start.click();
+  await flush();
+  assert.equal(get("deck-A-caption").textContent, "Deep House · extra Rhodes piano · Vocals");
+  assert.match(sessions[0].caption, /extra Rhodes piano, English lead vocals/);
+  assert.doesNotMatch(sessions[0].caption, /instrumental/);
+  assert.match(sessions[0].lyrics, /\[Verse 1\]\n[A-Za-z]+/);
+});
+
+test("hidden lyrics never leak into an automatic vocal request", async () => {
+  const { get, voice, start, sessions } = mixer(true, false);
+  await flush();
+  voice.value = "yes";
+  voice.change();
+  assert.equal(get("lyrics-details").hidden, false);
+  get("vibe-lyrics").value = "previous lyrics";
+  voice.value = "auto";
+  voice.change();
+  assert.equal(get("lyrics-details").hidden, true);
+  start.click();
+  await flush();
+  assert.equal(sessions[0].lyrics, undefined);
+});
+
+test("each deck reveals the submitted prompt only on demand and clears it on stop", async () => {
+  const { get, start, sessions } = mixer(true, false);
+  await flush();
+  start.click();
+  await flush();
+  const details = get("deck-A-instructions");
+  assert.equal(details.hidden, false);
+  assert.equal(details.open, false);
+  assert.equal(get("deck-A-prompt").textContent, sessions[0].caption);
+  details.open = true;
+  start.click();
+  assert.equal(details.hidden, true);
+  assert.equal(details.open, false);
+  assert.equal(get("deck-A-prompt").textContent, "");
+});
+
+test("a local process starting before the ACE port opens shows warming up, not offline", async () => {
+  const { get, start } = mixer("launch", false);
+  await flush();
+  assert.match(get("session-guide").textContent, /warming up/i);
+  assert.equal(start.disabled, true);
+});

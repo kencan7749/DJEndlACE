@@ -1,0 +1,17 @@
+# Feature Map — `ace-auto-dj`
+
+> Shared vocabulary between humans and agents. Update this file whenever a user-facing feature, API, or CLI command is added or changed.
+
+| Feature | Entrypoint | Core Logic | Invariants / Property Tests | Runtime Verification |
+| :--- | :--- | :--- | :--- | :--- |
+| Local Auto-DJ Web Server & ACE Proxy (incl. session `/stop` cancellation) | `entrypoints/cli.py:main` (`ace-auto-dj`, `--no-ace`) | `adapters/web_server.py:create_server`, `application/service.py:AutoDjService.proxy_ace` | `tests/property/test_invariants.py`, `tests/unit/test_domain.py` | `tests/runtime/test_cli_runtime.py` |
+| Camelot Wheel Harmonic Key Planner | `POST /dj/plan-next`, `GET /dj/camelot` | `domain/camelot.py`, `domain/dj_planner.py:plan_next_track` | `tests/property/test_invariants.py` | `tests/runtime/test_cli_runtime.py` |
+| Smooth BPM Ramp & Equal-Power / Bass-Swap EQ Curves | `POST /dj/plan-next`, `adapters/static/app.js` | `domain/dj_planner.py:step_bpm`, `compute_equal_power_gains`, `compute_bass_swap_cutoffs` | `tests/property/test_invariants.py` | `tests/runtime/test_cli_runtime.py` |
+| Interactive Crossfader, Bass-Swap EQ, Previous-Track Retention (`PREV`) & A/B Low-Cut Kill Controls | `GET /` (`#crossfader`, `#btn-kill-a`, `#btn-kill-b`) | `adapters/static/app.js`, `index.html`, `styles.css` | `tests/unit/test_parity.py` | `node --test tests/runtime/mixer.test.cjs` |
+| Genre-Aware Procedural & Optional Gemini API Lyric Generator | `POST /dj/lyrics`, `POST /dj/plan-next` (`auto_lyrics`) | `domain/lyrics.py`, `adapters/lyric_client.py`, `application/service.py` | `tests/unit/test_domain.py` | `tests/runtime/test_cli_runtime.py`, `node --test tests/runtime/mixer.test.cjs` |
+| Per-Deck Transport (`PLAY/PAUSE`, `CUE`), `SYNC` / `PITCH (±8%)`, Bipolar `FILTER (LPF↔HPF)`, Beat `LOOP (4/8/16)` & MP3 Save | `GET /` (`#deck-A-play`, `#deck-A-cue`, `#deck-A-sync`, `#deck-A-filter`, `#deck-A-pitch`, `#deck-A-save`) | `adapters/static/app.js`, `index.html`, `styles.css` | `tests/unit/test_parity.py` | `node --test tests/runtime/mixer.test.cjs` |
+| Vinyl Disc Scratching & Waveform Click-to-Seek | `GET /` (`#deck-A-vinyl`, `#deck-B-vinyl`, `#deck-A-wave`, `#deck-B-wave`) | `adapters/static/app.js` | `tests/unit/test_parity.py` | `node --test tests/runtime/mixer.test.cjs` |
+| Background Next-Track Generation Pipeline & Verified VRAM Cancellation | `GET /` (`POST /api/sessions/<id>/stop` verification, preload grace delay) | `adapters/static/app.js`, `application/service.py` | `tests/unit/test_domain.py`, `tests/unit/test_parity.py` | `node --test tests/runtime/mixer.test.cjs` |
+| Master Spectrum, Stereo VU Meters & Live NOW / NEXT / WHEN EDITS APPLY Summary | `GET /` (`#spectrum-canvas`, `#summary-now`, `#summary-next`, `#summary-apply`) | `adapters/static/app.js`, `index.html`, `styles.css` | `tests/unit/test_parity.py` | `node --test tests/runtime/mixer.test.cjs` |
+| Above-the-Fold AI DJ Vibe Bar (`Change Vibe`, `Queue`, `Play Next`) & 4096-Char Live Budget | `GET /`, `GET /dj/presets` | `domain/dj_planner.py`, `adapters/static/app.js` | `tests/unit/test_domain.py`, `tests/unit/test_parity.py` | `node --test tests/runtime/mixer.test.cjs` |
+| Automatic local ACE Music startup, SIGTERM/SIGINT shutdown & `--no-ace` VRAM opt-out | `uv run ace-auto-dj` | `adapters/ace_process.py:managed_ace`, `entrypoints/cli.py:main` | `tests/unit/test_ace_process.py` | `tests/runtime/test_cli_runtime.py` |

@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ace-auto-dj"
+version = "0.1.0"
+description = "High-trust Python project"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "hypothesis>=6.120.0",
+]
+
+[project.scripts]
+ace-auto-dj = "ace_auto_dj.entrypoints.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ace_auto_dj"]
+
+[tool.ruff]
+extend = "../../shared/python-guardrails/configs/ruff-base.toml"
+
+[tool.basedpyright]
+extends = "../../shared/python-guardrails/configs/pyright-base.json"
+include = ["src", "tests"]
+extraPaths = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

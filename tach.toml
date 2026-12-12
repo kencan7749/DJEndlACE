@@ -1,0 +1,27 @@
+source_roots = ["src"]
+exact = false
+
+[[modules]]
+path = "ace_auto_dj.domain"
+depends_on = []
+
+[[modules]]
+path = "ace_auto_dj.application"
+depends_on = [
+    "ace_auto_dj.domain",
+]
+
+[[modules]]
+path = "ace_auto_dj.adapters"
+depends_on = [
+    "ace_auto_dj.domain",
+    "ace_auto_dj.application",
+]
+
+[[modules]]
+path = "ace_auto_dj.entrypoints"
+depends_on = [
+    "ace_auto_dj.domain",
+    "ace_auto_dj.application",
+    "ace_auto_dj.adapters",
+]
