@@ -7,6 +7,15 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <div id="loading-overlay" class="loading-overlay" role="status" aria-live="polite">
+    <div class="loading-card">
+      <div class="loading-spinner" aria-hidden="true"></div>
+      <div class="loading-title">DJ<span>EndlACE</span></div>
+      <p id="overlay-status" class="loading-status">Connecting to ACE Music…</p>
+      <span id="overlay-elapsed" class="mono loading-elapsed"></span>
+      <button id="btn-dismiss-overlay" class="btn-mini" type="button">Open Console Anyway</button>
+    </div>
+  </div>
   <div class="app-shell">
     <header class="top-bar">
       <div class="brand-group">
@@ -355,7 +364,7 @@
         <div class="panel-header">
           <div>
             <h2>Prompt &amp; Lyrics</h2>
-            <p class="panel-sub">Optional mood notes and custom lyrics applied when you click Change Vibe, Queue, or Play Next.</p>
+            <p class="panel-sub">Optional mood notes and custom lyrics for Queue and Play Next (ignored by Change Vibe).</p>
           </div>
         </div>
         <div class="prompt-stack">
@@ -363,7 +372,12 @@
             <summary>Custom vibe note (optional)</summary>
             <label for="vibe-caption">Add mood, instruments, or texture on top of the selected genre.</label>
             <div class="lyrics-toolbar">
-              <button id="btn-gen-vibe" class="btn-mini" type="button">Generate Example</button>
+              <select id="vibe-provider" class="select-mini" aria-label="Vibe provider">
+                <option value="offline">Offline</option>
+                <option value="gemini" disabled>Gemini (no key)</option>
+                <option value="openai" disabled>OpenAI (no key)</option>
+              </select>
+              <button id="btn-gen-vibe" class="btn-mini" type="button">Generate Vibe</button>
               <button id="btn-clear-vibe" class="btn-mini" type="button">Clear</button>
               <span id="vibe-example-badge" class="mono hint-text">Optional mood &amp; texture</span>
             </div>
@@ -372,12 +386,18 @@
           <details id="lyrics-details" hidden>
             <summary>Lyrics (leave blank for fresh auto lyrics per track)</summary>
             <div class="lyrics-toolbar">
+              <select id="lyric-provider" class="select-mini" aria-label="Lyric provider">
+                <option value="offline">Offline</option>
+                <option value="gemini" disabled>Gemini (no key)</option>
+                <option value="openai" disabled>OpenAI (no key)</option>
+              </select>
               <button id="btn-gen-lyrics" class="btn-mini" type="button">Generate Lyrics</button>
               <button id="btn-clear-lyrics" class="btn-mini" type="button">Clear</button>
               <span id="lyrics-source-badge" class="mono hint-text">Fresh per track</span>
             </div>
             <textarea id="vibe-lyrics" aria-label="Lyrics" rows="4" placeholder="Enter lyrics in any language, or click Generate Lyrics to preview"></textarea>
           </details>
+          <p id="api-setup-hint" class="hint-text" hidden>To unlock Gemini or OpenAI, copy <code>.env.example</code> to <code>.env</code> (or <code>~/.config/djendlace/.env</code>) and add your API key.</p>
         </div>
       </div>
 

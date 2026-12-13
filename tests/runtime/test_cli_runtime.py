@@ -84,6 +84,25 @@ def _post_json(url: str, payload: dict[str, object]) -> dict[str, object]:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _assert_lyric_routes(base: str) -> None:
+    providers = _get_json(f"{base}/dj/lyric-providers")["providers"]
+    assert isinstance(providers, dict)
+    assert providers["offline"] is True
+    lyric_resp = _post_json(
+        f"{base}/dj/lyrics",
+        {"caption": "Nineties boom bap hip hop", "target_bpm": 92, "duration": 90},
+    )
+    assert lyric_resp["style"] == "hiphop"
+    assert "[Verse 1]" in str(lyric_resp["lyrics"])
+
+    vibe_resp = _post_json(
+        f"{base}/dj/vibe",
+        {"caption": "Warm deep house", "target_bpm": 122, "seed_note": "rooftop"},
+    )
+    assert vibe_resp["source"] == "offline"
+    assert str(vibe_resp["vibe"]).strip()
+
+
 def test_web_server_serves_ui_planner_and_ace_proxy() -> None:
     """Start both a mock ACE server and AutoDjHttpServer and verify end-to-end HTTP flows."""
     ace_server = HTTPServer(("127.0.0.1", 0), _FakeAceHandler)
@@ -150,13 +169,7 @@ def test_web_server_serves_ui_planner_and_ace_proxy() -> None:
 
         stopped = _post_json(f"{base}/api/sessions/test123/stop", {})
         assert stopped["status"] == "stopped"
-
-        lyric_resp = _post_json(
-            f"{base}/dj/lyrics",
-            {"caption": "Nineties boom bap hip hop", "target_bpm": 92, "duration": 90},
-        )
-        assert lyric_resp["style"] == "hiphop"
-        assert "[Verse 1]" in str(lyric_resp["lyrics"])
+        _assert_lyric_routes(base)
     finally:
         dj_server.shutdown()
         dj_server.server_close()

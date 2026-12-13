@@ -1,10 +1,12 @@
 """Lifecycle checks without loading models or opening a real socket."""
 
+import os
 import signal
+from pathlib import Path
 from unittest.mock import patch
 
 from ace_auto_dj.adapters.ace_process import managed_ace
-from ace_auto_dj.adapters.config import DEFAULT_ACE_BASE_URL
+from ace_auto_dj.adapters.config import DEFAULT_ACE_BASE_URL, load_dotenv
 
 MODULE = "ace_auto_dj.adapters.ace_process"
 
@@ -51,3 +53,17 @@ def test_disabled_managed_ace_skips_startup() -> None:
             assert child is None
         connect.assert_not_called()
         spawn.assert_not_called()
+
+
+def test_load_dotenv_sets_missing_keys_without_overwriting_existing(tmp_path: Path) -> None:
+    """Local .env file populates unset keys while preserving explicit shell env vars."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        '# comment\nDJENDLACE_TEST_KEY="from-file"\nDJENDLACE_EXISTING_KEY=ignored\n',
+        encoding="utf-8",
+    )
+    with patch.dict(os.environ, {"DJENDLACE_EXISTING_KEY": "from-shell"}, clear=False):
+        os.environ.pop("DJENDLACE_TEST_KEY", None)
+        load_dotenv(env_file)
+        assert os.environ.get("DJENDLACE_TEST_KEY") == "from-file"
+        assert os.environ.get("DJENDLACE_EXISTING_KEY") == "from-shell"

@@ -48,21 +48,25 @@ def test_deck_and_vocal_controls() -> None:
     assert ">Play Next</button>" in html
     assert html.index('id="preset-grid"') < html.index("<legend>Vocals</legend>")
     assert html.index('name="voice"') < html.index('id="vibe-caption"')
+    assert 'id="vibe-provider"' in html
+    assert 'id="lyric-provider"' in html
     assert '<details id="lyrics-details" hidden>' in html
 
 
 def test_local_server_defaults() -> None:
     """Preserve the default UI and ACE ports and opt-in flags."""
     args = build_parser().parse_args([])
-    assert (args.host, args.port, args.ace_url, args.check, args.no_ace) == (
+    assert (args.host, args.port, args.ace_url, args.check, args.no_ace, args.no_browser) == (
         None,
         None,
         None,
+        False,
         False,
         False,
     )
     assert build_parser().parse_args(["--check"]).check
     assert build_parser().parse_args(["--no-ace"]).no_ace
+    assert build_parser().parse_args(["--no-browser"]).no_browser
 
 
 def test_mixer_stylesheet_is_css() -> None:

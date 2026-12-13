@@ -13,6 +13,7 @@ function mixer(ready, fail, presets = [], options = {}) {
   const timers = [];
   const intervals = [];
   const sessions = [];
+  const planRequests = [];
   const stoppedSessions = [];
   const voice = { value: "auto", addEventListener(event, fn) { this[event] = fn; } };
   const parameter = {
@@ -155,13 +156,36 @@ function mixer(ready, fail, presets = [], options = {}) {
           json: async () => ({ status: "running", events: [{ event: "lm_progress", seq: 1, stage: "music", tokens: 50 }] }),
         };
       }
-      if (url === "/dj/lyrics") {
+      if (url === "/dj/lyric-providers") {
         return {
           ok: true,
-          json: async () => ({ lyrics: "[Verse 1]\nMidnight pulse across the floor\n\n[Chorus]\nStay in the sound", source: "offline", style: "club" }),
+          json: async () => ({
+            providers: options.lyricProviders || { offline: true, gemini: true, openai: true },
+          }),
+        };
+      }
+      if (url === "/dj/lyrics") {
+        if (options.failLyrics) {
+          return { ok: false, status: 502, json: async () => ({ error: "gemini generation failed (HTTP 400)" }) };
+        }
+        if (options.onLyricsFetch) options.onLyricsFetch();
+        const src = body.provider && body.provider !== "offline" ? body.provider : "offline";
+        const seed = body.seed_lyrics ? ` (${body.seed_lyrics})` : "";
+        return {
+          ok: true,
+          json: async () => ({ lyrics: `[Verse 1]\nMidnight pulse across the floor${seed}\n\n[Chorus]\nStay in the sound`, source: src, style: "club" }),
+        };
+      }
+      if (url === "/dj/vibe") {
+        const src = body.provider && body.provider !== "offline" ? body.provider : "offline";
+        const seed = body.seed_note ? ` + ${body.seed_note}` : "";
+        return {
+          ok: true,
+          json: async () => ({ vibe: `late-night rooftop Rhodes groove${seed}`, source: src, style: "club" }),
         };
       }
       if (url === "/dj/plan-next") {
+        planRequests.push(body);
         const autoLyrics = body.auto_lyrics
           ? "[Verse 1]\nSub bass trembling through the floor\n\n[Chorus]\nStay in the frequency"
           : body.lyrics || "";
@@ -183,6 +207,7 @@ function mixer(ready, fail, presets = [], options = {}) {
     timers,
     intervals,
     sessions,
+    planRequests,
     stoppedSessions,
     voice,
     getContext: () => context,
@@ -362,28 +387,117 @@ test("background-tab scheduler triggers crossfade without requestAnimationFrame"
   assert.equal(get("deck-A-state").textContent, "PREV");
 });
 
-test("Generate Lyrics button fetches fresh lyrics into the lyrics editor", async () => {
+test("Generate Lyrics button passes existing textarea text as seed to selected provider", async () => {
   const { get } = mixer(true, false);
   await flush();
+  get("lyric-provider").value = "openai";
+  get("vibe-lyrics").value = "rainy Tokyo";
   await get("btn-gen-lyrics").click();
   await flush();
-  assert.match(get("vibe-lyrics").value, /\[Verse 1\]/);
-  assert.match(get("lyrics-source-badge").textContent, /Offline · club/);
+  assert.match(get("vibe-lyrics").value, /rainy Tokyo/);
+  assert.match(get("lyrics-source-badge").textContent, /OpenAI · club/);
   get("btn-clear-lyrics").click();
   assert.equal(get("vibe-lyrics").value, "");
 });
 
-test("Generate Example and Clear buttons populate and clear the custom vibe note", async () => {
+test("Generate Vibe button uses selected provider and reflects existing note", async () => {
   const { get } = mixer(true, false);
   await flush();
-  get("btn-gen-vibe").click();
-  const first = get("vibe-caption").value;
-  assert.ok(first.length > 10);
-  assert.match(get("vibe-example-badge").textContent, /Example · club/);
-  get("btn-gen-vibe").click();
-  assert.notEqual(get("vibe-caption").value, first);
+  get("vibe-provider").value = "gemini";
+  get("vibe-caption").value = "neon rain";
+  await get("btn-gen-vibe").click();
+  await flush();
+  assert.match(get("vibe-caption").value, /neon rain/);
+  assert.match(get("vibe-example-badge").textContent, /Gemini · club/);
   get("btn-clear-vibe").click();
   assert.equal(get("vibe-caption").value, "");
+});
+
+test("failed LLM lyric generation preserves user draft and surfaces error", async () => {
+  const { get } = mixer(true, false, [], { failLyrics: true });
+  await flush();
+  get("lyric-provider").value = "gemini";
+  get("vibe-lyrics").value = "背骨を抜いたら立ってられへん";
+  await get("btn-gen-lyrics").click();
+  await flush();
+  assert.equal(get("vibe-lyrics").value, "背骨を抜いたら立ってられへん");
+  assert.match(get("notice").textContent, /Your lyrics were kept/);
+});
+
+test("edits made while lyrics are generating are not overwritten on response", async () => {
+  let getRef;
+  const { get } = mixer(true, false, [], {
+    onLyricsFetch: () => {
+      getRef("vibe-lyrics").value = "user typed newer line";
+    },
+  });
+  getRef = get;
+  await flush();
+  get("lyric-provider").value = "openai";
+  get("vibe-lyrics").value = "initial draft";
+  await get("btn-gen-lyrics").click();
+  await flush();
+  assert.equal(get("vibe-lyrics").value, "user typed newer line");
+  assert.equal(get("lyrics-source-badge").textContent, "Kept your newer edits");
+});
+
+test("switching Vocals back to Auto forces offline provider and STOP resets trackCounter", async () => {
+  const { start, get, voice, planRequests, runTimers } = mixer(true, false);
+  await flush();
+  voice.value = "yes";
+  get("lyric-provider").value = "gemini";
+  voice.value = "auto";
+  start.click();
+  await flush();
+  assert.equal(planRequests[0].lyric_provider, "offline");
+  assert.equal(planRequests[0].track_index, 0);
+
+  start.click();
+  runTimers();
+  await flush();
+  start.click();
+  await flush();
+  assert.equal(planRequests[1].track_index, 0);
+});
+
+test("replaced unplayed track does not pollute recent_vocals history", async () => {
+  const { start, get, voice, planRequests, runTimers } = mixer(true, false);
+  await flush();
+  start.click();
+  await flush();
+  assert.deepEqual(planRequests[0].recent_vocals, []);
+
+  runTimers();
+  await flush();
+  assert.deepEqual(planRequests[1].recent_vocals, [false]);
+
+  voice.value = "yes";
+  get("vibe-lyrics").value = "unplayed vocal hook";
+  get("replace").click();
+  await flush();
+  assert.deepEqual(planRequests[2].recent_vocals, [false]);
+
+  get("replace").click();
+  await flush();
+  assert.deepEqual(planRequests[3].recent_vocals, [false]);
+});
+
+test("Change Vibe ignores Custom vibe note and custom Lyrics", async () => {
+  const { start, get, voice, planRequests, runTimers } = mixer(true, false);
+  await flush();
+  start.click();
+  await flush();
+
+  voice.value = "yes";
+  get("vibe-caption").value = "one-off secret note";
+  get("vibe-lyrics").value = "one-off custom lyrics";
+  get("steer").click();
+
+  runTimers();
+  await flush();
+  assert.doesNotMatch(planRequests[1].caption, /one-off secret note/);
+  assert.equal(planRequests[1].lyrics, "");
+  assert.equal(planRequests[1].auto_lyrics, true);
 });
 
 test("per-deck PLAY/PAUSE, CUE, FILTER, PITCH/SYNC, LOOP and MP3 save link work live", async () => {
@@ -586,7 +700,11 @@ test("startup distinguishes warming up from unreachable ACE", async () => {
   await flush();
   assert.match(loading.get("session-guide").textContent, /warming up/i);
   assert.match(loading.get("elapsed").textContent, /Elapsed/);
+  assert.equal(loading.get("loading-overlay").hidden, false);
+  loading.get("btn-dismiss-overlay").click();
+  assert.equal(loading.get("loading-overlay").hidden, true);
   assert.match(offline.get("session-guide").textContent, /unreachable/i);
+  assert.equal(offline.get("loading-overlay").hidden, true);
   assert.equal(offline.get("recheck").hidden, false);
 });
 

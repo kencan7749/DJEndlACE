@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import signal
+import webbrowser
 from collections.abc import Sequence
 from http import HTTPStatus
 from types import FrameType
@@ -53,6 +54,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip auto-starting local ACE Music to avoid loading models into VRAM.",
     )
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Do not automatically open the web UI in your default browser.",
+    )
     return parser
 
 
@@ -95,11 +101,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         ):
             server.ace_process = child
             bound_host, bound_port = server.server_address[:2]
+            browser_host = "127.0.0.1" if bound_host in ("0.0.0.0", "::") else bound_host
+            ui_url = f"http://{browser_host}:{bound_port}"
             print(
-                f"DJEndlACE listening on http://{bound_host}:{bound_port} "
-                f"(proxying {config.ace_base_url})",
+                f"DJEndlACE listening on {ui_url} (proxying {config.ace_base_url})",
                 flush=True,
             )
+            if not args.no_browser:
+                webbrowser.open(ui_url)
             server.serve_forever()
     except KeyboardInterrupt:
         print("\nShutting down DJEndlACE.", flush=True)

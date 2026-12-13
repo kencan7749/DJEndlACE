@@ -20,6 +20,7 @@ from ace_auto_dj.domain.dj_planner import (
     compute_bass_swap_cutoffs,
     compute_equal_power_gains,
     plan_next_track,
+    should_include_auto_vocals,
     step_bpm,
 )
 from ace_auto_dj.domain.lyrics import detect_lyric_style, generate_offline_lyrics
@@ -157,22 +158,65 @@ def test_proxy_path_allowlist_and_service_forwarding() -> None:
 class _StubLyricGen:
     """Deterministic stub mimicking an external LLM lyric generator."""
 
+    def __init__(
+        self,
+        name: str = "gemini",
+        *,
+        enabled: bool = True,
+        text: str | None = None,
+        fail: bool = False,
+    ) -> None:
+        self._name = name
+        self._enabled = enabled
+        self._fail = fail
+        self._text = text or (
+            "[Verse 1]\nNeon skyline humming in the rain\n\n"
+            "[Chorus]\nKeep the signal burning bright"
+        )
+        self.last_seed_text = ""
+        self.last_seed_note = ""
+        self.last_error = "HTTP 502" if fail else ""
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
     def generate(
         self,
         caption: str,
         bpm: int,
         keyscale: str,
         duration_seconds: int,
+        *,
+        seed_text: str = "",
+        max_chars: int = 2400,
     ) -> str | None:
-        _ = (caption, bpm, keyscale, duration_seconds)
-        return (
-            "[Verse 1]\nNeon skyline humming in the rain\n\n"
-            "[Chorus]\nKeep the signal burning bright"
-        )
+        _ = (caption, bpm, keyscale, duration_seconds, max_chars)
+        self.last_seed_text = seed_text
+        if not self._enabled or self._fail:
+            return None
+        return self._text
+
+    def generate_vibe(
+        self,
+        caption: str,
+        bpm: int,
+        keyscale: str,
+        seed_note: str = "",
+    ) -> str | None:
+        _ = (caption, bpm, keyscale)
+        self.last_seed_note = seed_note
+        if not self._enabled or self._fail:
+            return None
+        return f"{self._name} vibe from {seed_note or 'blank'}"
 
 
 def test_genre_aware_offline_lyrics_vary_and_avoid_repeats() -> None:
-    """Offline lyrics match genre archetypes and avoid repeating consecutive tracks."""
+    """Offline lyrics match genre archetypes; Auto stays offline; explicit API reflects seed."""
     assert detect_lyric_style("Nineties boom bap hip hop") == "hiphop"
     assert detect_lyric_style("Contemporary R&B slow groove") == "soul"
     assert detect_lyric_style("Late-night Tokyo lo-fi chillhop") == "chill"
@@ -192,12 +236,116 @@ def test_genre_aware_offline_lyrics_vary_and_avoid_repeats() -> None:
     assert b["source"] == "offline"
     assert a["lyrics"] != b["lyrics"]
 
-    llm_service = AutoDjService(_StubUpstream(), lyric_generator=_StubLyricGen())
-    planned = llm_service.plan_next(
-        {"caption": "Melodic techno", "target_bpm": 128, "duration": 90, "auto_lyrics": True}
+    gemini_stub = _StubLyricGen("gemini", text="[Verse 1]\nGemini neon skyline")
+    openai_stub = _StubLyricGen("openai", text="[Verse 1]\nOpenAI midnight groove")
+    multi_service = AutoDjService(
+        _StubUpstream(),
+        lyric_generators=(gemini_stub, openai_stub),
     )
-    assert planned["lyrics_source"] == "gemini"
-    assert "Neon skyline" in str(planned["lyrics"])
+    assert multi_service.list_lyric_providers() == {
+        "providers": {"offline": True, "gemini": True, "openai": True}
+    }
+
+    auto_stays_offline = multi_service.generate_lyrics(
+        {"caption": "Deep house", "bpm": 122, "duration": 90, "provider": "auto"}
+    )
+    assert auto_stays_offline["source"] == "offline"
+
+    auto_vibe_offline = multi_service.generate_vibe(
+        {"caption": "Deep house", "bpm": 122, "provider": "auto"}
+    )
+    assert auto_vibe_offline["source"] == "offline"
+
+    explicit_gemini = multi_service.generate_lyrics(
+        {
+            "caption": "Melodic techno",
+            "bpm": 128,
+            "duration": 90,
+            "provider": "gemini",
+            "seed_lyrics": "rainy Shibuya midnight",
+        }
+    )
+    assert explicit_gemini["source"] == "gemini"
+    assert gemini_stub.last_seed_text == "rainy Shibuya midnight"
+
+    explicit_openai_vibe = multi_service.generate_vibe(
+        {
+            "caption": "Deep house",
+            "bpm": 122,
+            "provider": "openai",
+            "seed_note": "rooftop neon piano",
+        }
+    )
+    assert explicit_openai_vibe["source"] == "openai"
+    assert openai_stub.last_seed_note == "rooftop neon piano"
+    assert "rooftop neon piano" in explicit_openai_vibe["vibe"]
+
+    long_caption = "Deep house groove " * 210
+    bounded = service.generate_lyrics({"caption": long_caption, "bpm": 122, "duration": 90})
+    assert len(long_caption.strip()) + len(bounded["lyrics"]) <= MAX_COMBINED_TEXT_CHARS
+
+
+def test_auto_vocals_history_and_empty_budget_guard() -> None:
+    """Vocals=Auto ignores external LLM, uses history, and empty budget raises RuntimeError."""
+    service = AutoDjService(_StubUpstream())
+    multi_service = AutoDjService(
+        _StubUpstream(),
+        lyric_generators=(
+            _StubLyricGen("gemini", text="[Verse 1]\nGemini neon skyline"),
+            _StubLyricGen("openai", text="[Verse 1]\nOpenAI midnight groove"),
+        ),
+    )
+
+    auto_even = service.plan_next(
+        {
+            "caption": "Deep house club instrumental",
+            "target_bpm": 122,
+            "duration": 90,
+            "vocal_mode": "auto",
+            "track_index": 0,
+        }
+    )
+    auto_odd = service.plan_next(
+        {
+            "caption": "Deep house club instrumental",
+            "target_bpm": 122,
+            "duration": 90,
+            "vocal_mode": "auto",
+            "track_index": 1,
+        }
+    )
+    assert auto_even["lyrics"] == ""
+    assert "[Verse 1]" in str(auto_odd["lyrics"])
+    assert "instrumental" not in str(auto_odd["caption"]).lower()
+    assert "lead vocals" in str(auto_odd["caption"]).lower()
+
+    auto_never_calls_external = multi_service.plan_next(
+        {
+            "caption": "Deep house",
+            "target_bpm": 122,
+            "duration": 90,
+            "vocal_mode": "auto",
+            "lyric_provider": "gemini",
+            "track_index": 1,
+        }
+    )
+    assert auto_never_calls_external["lyrics_source"] == "offline"
+
+    failing_service = AutoDjService(
+        _StubUpstream(), lyric_generators=(_StubLyricGen("gemini", fail=True),)
+    )
+    with pytest.raises(RuntimeError, match="HTTP 502"):
+        failing_service.generate_lyrics(
+            {"caption": "Deep house", "bpm": 122, "duration": 90, "provider": "gemini"}
+        )
+
+    assert not should_include_auto_vocals("Deep house", 2, recent_vocals=(True,))
+    assert should_include_auto_vocals("Deep house", 4, recent_vocals=(False, False, False))
+    assert not should_include_auto_vocals("J-Pop", 3, recent_vocals=(True, True))
+
+    full_caption = "a" * MAX_COMBINED_TEXT_CHARS
+    with pytest.raises(RuntimeError, match="No character budget left"):
+        service.generate_lyrics({"caption": full_caption, "bpm": 122, "duration": 90})
 
 
 def test_plan_next_rejects_combined_text_over_ace_limit() -> None:
