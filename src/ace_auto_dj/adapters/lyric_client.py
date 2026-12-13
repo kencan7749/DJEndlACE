@@ -10,7 +10,7 @@ import urllib.request
 from typing import cast
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
-DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+DEFAULT_OPENAI_MODEL = "gpt-5.4-nano"
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_LYRIC_TIMEOUT_SECONDS = 15.0
 SHORT_TRACK_DURATION_SEC = 95
@@ -243,6 +243,34 @@ class UrllibGeminiLyricClient:
         return self._call(system_prompt, user_json, max_tokens=256)
 
 
+def _uses_reasoning_chat_params(model: str) -> bool:
+    lowered = model.strip().lower()
+    return lowered.startswith(("gpt-5", "o1", "o3", "o4"))
+
+
+def _build_openai_payload(
+    model: str,
+    system_prompt: str,
+    user_payload: str,
+    max_tokens: int,
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_payload},
+        ],
+    }
+    if _uses_reasoning_chat_params(model):
+        payload["max_completion_tokens"] = max_tokens
+        if model.strip().lower().startswith("gpt-5"):
+            payload["reasoning_effort"] = "none"
+    else:
+        payload["temperature"] = 1.0
+        payload["max_tokens"] = max_tokens
+    return payload
+
+
 class UrllibOpenAiLyricClient:
     """Generate song lyrics and vibe notes via OpenAI Chat Completions API when configured."""
 
@@ -277,15 +305,7 @@ class UrllibOpenAiLyricClient:
             return None
         raw, err = _post_json(
             url=f"{self._base_url}/chat/completions",
-            payload={
-                "model": self._model,
-                "temperature": 1.0,
-                "max_tokens": max_tokens,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_payload},
-                ],
-            },
+            payload=_build_openai_payload(self._model, system_prompt, user_payload, max_tokens),
             headers={"Authorization": f"Bearer {self._api_key}"},
             timeout_seconds=self._timeout_seconds,
         )
@@ -309,7 +329,7 @@ class UrllibOpenAiLyricClient:
         system_prompt, user_json = build_lyric_request(
             caption, bpm, keyscale, duration_seconds, seed_text=seed_text, max_chars=max_chars
         )
-        token_cap = max(64, min(512, max_chars // 3))
+        token_cap = max(256, min(1024, max_chars))
         return self._call(system_prompt, user_json, max_tokens=token_cap)
 
     def generate_vibe(
@@ -321,4 +341,4 @@ class UrllibOpenAiLyricClient:
     ) -> str | None:
         """Request a concise musical vibe note from OpenAI, returning None on failure."""
         system_prompt, user_json = build_vibe_request(caption, bpm, keyscale, seed_note=seed_note)
-        return self._call(system_prompt, user_json, max_tokens=96)
+        return self._call(system_prompt, user_json, max_tokens=160)

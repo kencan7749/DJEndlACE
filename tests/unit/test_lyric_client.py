@@ -8,6 +8,7 @@ from typing import cast
 from unittest.mock import MagicMock, patch
 
 from ace_auto_dj.adapters.lyric_client import (
+    DEFAULT_OPENAI_MODEL,
     UrllibGeminiLyricClient,
     UrllibOpenAiLyricClient,
     build_lyric_request,
@@ -112,7 +113,32 @@ def test_openai_client_sends_system_and_user_json_messages() -> None:
             "Deep house", EXPECTED_BPM, "E minor", EXPECTED_DURATION, seed_text="夜のビート"
         )
     assert lyrics == "[Intro]\n\n[Verse 1]\n夜のビートに揺られて"
+    assert captured[0]["model"] == DEFAULT_OPENAI_MODEL
+    assert captured[0]["reasoning_effort"] == "none"
+    assert "max_completion_tokens" in captured[0]
+    assert "max_tokens" not in captured[0]
+    assert "temperature" not in captured[0]
     messages = cast(list[dict[str, object]], captured[0]["messages"])
     assert [m["role"] for m in messages] == ["system", "user"]
     user_payload = cast(dict[str, object], json.loads(str(messages[1]["content"])))
     assert user_payload["lyric_seed"] == "夜のビート"
+
+
+def test_openai_client_uses_legacy_params_for_non_gpt5_override() -> None:
+    """Non-GPT-5 model overrides keep max_tokens and omit reasoning_effort."""
+    captured: list[dict[str, object]] = []
+
+    def fake_open(req: urllib.request.Request, timeout: float = 0.0) -> MagicMock:
+        _ = timeout
+        assert isinstance(req.data, bytes)
+        captured.append(cast(dict[str, object], json.loads(req.data.decode("utf-8"))))
+        return _fake_urlopen({"choices": [{"message": {"content": "Warm tape chords"}}]})
+
+    client = UrllibOpenAiLyricClient(api_key="test-key", model="gpt-4o-mini")
+    with patch("urllib.request.urlopen", side_effect=fake_open):
+        vibe = client.generate_vibe("Deep house", EXPECTED_BPM, "E minor")
+    assert vibe == "Warm tape chords"
+    assert captured[0]["model"] == "gpt-4o-mini"
+    assert "max_tokens" in captured[0]
+    assert "max_completion_tokens" not in captured[0]
+    assert "reasoning_effort" not in captured[0]

@@ -29,7 +29,7 @@ Endless auto-mixing requires a GPU (or Apple Silicon) fast enough to generate th
 | **Apple Silicon (macOS)** | **16 GB** unified memory | **24 GB+** unified memory | 16 GB runs MLX 4-bit in `--staged` mode (LM unloads before audio render; ~30s warmup). Use 90s+ track lengths for reliable seamless transitions. |
 | **NVIDIA / AMD GPU (CUDA / ROCm)** | **8 GB VRAM** (`--staged` / low-VRAM) | **12 GB+ VRAM** | 8 GB peaks ~4.2 GiB per worker sequentially; 10–12 GB+ runs LM + audio workers concurrently (~8.4 GiB total) faster than real time. |
 | **Software** | Python 3.12+, [uv](https://docs.astral.sh/uv/), Web Audio browser | — | Requires [ACE Music V1 Flash CLI](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/main/docs/INSTALL.md) on `PATH`. |
-| **Optional LLM lyrics & vibes** | `GEMINI_API_KEY` / `OPENAI_API_KEY` | — | Calls Gemini (`gemini-3.5-flash-lite`) or OpenAI (`gpt-4o-mini`) over HTTP (**0 extra local VRAM**). |
+| **Optional LLM lyrics & vibes** | `GEMINI_API_KEY` / `OPENAI_API_KEY` | — | Calls Gemini (`gemini-3.5-flash-lite`) or OpenAI (`gpt-5.4-nano`) over HTTP (**0 extra local VRAM**). |
 
 ## Quick start
 
