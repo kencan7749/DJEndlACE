@@ -29,9 +29,11 @@
     mixToWasCued: false,
     lowKill: { A: false, B: false },
     trackCounter: 0,
+    recentVocals: [],
     preset: null,
     connection: "checking",
     checking: false,
+    overlayDismissed: false,
     waitSince: Date.now(),
     preferredKeyscale: "A minor",
     history: [],
@@ -93,6 +95,7 @@
       camelot: null,
       caption: "",
       prompt: "",
+      hasVocals: false,
       transitionLabel: "--",
       currentGain: 0,
       bassCut: false,
@@ -122,6 +125,10 @@
     masterVolumeVal: document.getElementById("master-volume-val"),
     aceStatusPill: document.getElementById("ace-status-pill"),
     aceStatusText: document.getElementById("ace-status-text"),
+    loadingOverlay: document.getElementById("loading-overlay"),
+    overlayStatus: document.getElementById("overlay-status"),
+    overlayElapsed: document.getElementById("overlay-elapsed"),
+    btnDismissOverlay: document.getElementById("btn-dismiss-overlay"),
     crossfader: document.getElementById("crossfader"),
     crossfadeSec: document.getElementById("crossfade-sec"),
     crossfadeSecVal: document.getElementById("crossfade-sec-val"),
@@ -143,13 +150,16 @@
     moreGenres: document.getElementById("more-genres"),
     presetGrid: document.getElementById("preset-grid"),
     vibeCaption: document.getElementById("vibe-caption"),
+    vibeProvider: document.getElementById("vibe-provider"),
     btnGenVibe: document.getElementById("btn-gen-vibe"),
     btnClearVibe: document.getElementById("btn-clear-vibe"),
     vibeExampleBadge: document.getElementById("vibe-example-badge"),
     vibeLyrics: document.getElementById("vibe-lyrics"),
+    lyricProvider: document.getElementById("lyric-provider"),
     btnGenLyrics: document.getElementById("btn-gen-lyrics"),
     btnClearLyrics: document.getElementById("btn-clear-lyrics"),
     lyricsSourceBadge: document.getElementById("lyrics-source-badge"),
+    apiSetupHint: document.getElementById("api-setup-hint"),
     targetBpm: document.getElementById("target-bpm"),
     targetBpmVal: document.getElementById("target-bpm-val"),
     trackDuration: document.getElementById("track-duration"),
@@ -492,7 +502,7 @@
     const queuedFirst = state.queue.length > 0;
     const blockedByText = overLimit && !queuedFirst;
     dom.btnStartStop.disabled = !state.running && ((!state.available && !localFirst) || blockedByText);
-    dom.steer.disabled = !state.running || overLimit;
+    dom.steer.disabled = !state.running;
     const standby = state.activeDeck ? state.decks[otherDeckId(state.activeDeck)] : null;
     const canReplace =
       state.running &&
@@ -554,6 +564,19 @@
     }
     updateElapsed();
     updateLiveSummary();
+    if (dom.loadingOverlay) {
+      const showOverlay =
+        !state.running &&
+        !state.overlayDismissed &&
+        ["checking", "loading"].includes(state.connection);
+      dom.loadingOverlay.hidden = !showOverlay;
+      if (dom.overlayStatus) {
+        dom.overlayStatus.textContent =
+          state.connection === "checking"
+            ? "Connecting to ACE Music…"
+            : "Warming up ACE Music models…";
+      }
+    }
     if (dom.guide.textContent !== message) dom.guide.textContent = message;
   }
 
@@ -571,6 +594,8 @@
   }
 
   function addHistoryEntry(deck) {
+    state.recentVocals.push(Boolean(deck.hasVocals));
+    if (state.recentVocals.length > 8) state.recentVocals.shift();
     state.history.unshift({
       number: state.trackCounter,
       deckId: deck.id,
@@ -700,11 +725,12 @@
     updateGuide();
   }
 
-  function readRequest() {
+  function readRequest(options = {}) {
+    const includePromptAndLyrics = options.includePromptAndLyrics !== false;
     const voice = document.querySelector('input[name="voice"]:checked').value;
-    const lyrics = voice === "yes" ? dom.vibeLyrics.value.trim() : "";
+    const lyrics = includePromptAndLyrics && voice === "yes" ? dom.vibeLyrics.value.trim() : "";
     const autoLyrics = voice === "yes" && !lyrics.replace(/\[[^\]]*\]/g, "").trim();
-    const note = dom.vibeCaption.value.trim();
+    const note = includePromptAndLyrics ? dom.vibeCaption.value.trim() : "";
     let caption = [state.preset?.caption, note].filter(Boolean).join(", ") || "Deep house";
     if (voice === "yes") {
       caption = caption.replace(/\binstrumental\b/gi, "").replace(/\s+,/g, ",").trim().replace(/,$/, "");
@@ -717,7 +743,9 @@
     return {
       label: `${style} · ${vocals[voice]}`,
       caption,
+      vocalMode: voice,
       autoLyrics,
+      lyricProvider: voice === "yes" ? dom.lyricProvider?.value || "offline" : "offline",
       lyrics: voice === "no" ? "[Instrumental]" : lyrics,
       preferred_keyscale: state.preferredKeyscale,
       target_bpm: Number(dom.targetBpm.value),
@@ -761,7 +789,10 @@
       current_keyscale: previousDeck ? previousDeck.keyscale : null,
       caption: request.caption,
       lyrics: request.lyrics,
+      vocal_mode: request.vocalMode || "auto",
       auto_lyrics: Boolean(request.autoLyrics),
+      lyric_provider: request.vocalMode === "yes" ? request.lyricProvider || "offline" : "offline",
+      recent_vocals: state.recentVocals.slice(-4),
       preferred_keyscale: request.preferred_keyscale,
       target_bpm: request.target_bpm,
       duration: request.duration,
@@ -880,6 +911,7 @@
           {
             caption: request.file.name,
             prompt: "",
+            hasVocals: false,
             bpm: null,
             keyscale: null,
             camelot: null,
@@ -1037,6 +1069,7 @@
         {
           caption: request.label,
           prompt: plan.lyrics ? `${plan.caption}\n\n${plan.lyrics}` : plan.caption,
+          hasVocals: Boolean(plan.lyrics && plan.lyrics.replace(/\[[^\]]*\]/g, "").trim()),
           bpm: resolvedBpm,
           keyscale: resolvedKey,
           camelot: resolvedCamelot,
@@ -1077,6 +1110,7 @@
       camelot: meta.camelot,
       caption: meta.caption,
       prompt: meta.prompt,
+      hasVocals: Boolean(meta.hasVocals),
       transitionLabel: meta.transitionLabel,
       playheadOffset: 0,
       vinylAngle: 0,
@@ -1941,6 +1975,8 @@
     state.available = false;
     state.running = false;
     state.runToken += 1;
+    state.trackCounter = 0;
+    state.recentVocals = [];
     state.mixing = false;
     state.manualBlend = false;
     state.activeDeck = null;
@@ -1983,7 +2019,9 @@
     const waiting = state.running
       ? !state.activeDeck && state.generation.active
       : ["checking", "loading", "busy"].includes(state.connection);
-    dom.elapsed.textContent = waiting ? `Elapsed ${formatTime((Date.now() - state.waitSince) / 1000)}` : "";
+    const label = waiting ? `Elapsed ${formatTime((Date.now() - state.waitSince) / 1000)}` : "";
+    dom.elapsed.textContent = label;
+    if (dom.overlayElapsed) dom.overlayElapsed.textContent = label;
   }
 
   async function pollAceStatus() {
@@ -2174,51 +2212,6 @@
     updateGuide();
   });
 
-  const VIBE_EXAMPLES = {
-    club: [
-      "late-night rooftop vibe, lush Rhodes chords and shimmering hi-hats",
-      "rainy Tokyo afterhours, cavernous dub chord echoes and rolling sub bass",
-      "sunrise terrace energy, hypnotic analog arpeggios and crisp percussion",
-      "underground warehouse groove, warm tape saturation and deep 4/4 kick",
-    ],
-    hiphop: [
-      "dusty vinyl crackle, chopped midnight jazz piano and loose MPC swing",
-      "rainy subway commute, moody electric keys and gliding 808 bass",
-      "golden-era rooftop cypher, warm upright bass and crisp snare snaps",
-      "neon alley nightdrive, sparse haunting bells and heavy half-time pocket",
-    ],
-    soul: [
-      "candlelit lounge, buttery seventh chords and silky electric guitar",
-      "rain on the windowpane, warm Fender Rhodes and laid-back live drums",
-      "velvet midnight slow burn, soft vocal textures and deep round bass",
-    ],
-    pop: [
-      "sunset coastal highway, glossy chorus guitar and nostalgic 80s synth pads",
-      "neon city rain, sparkling piano hooks and soaring emotional chorus",
-      "golden hour rooftop, jangly guitars and upbeat driving live drums",
-    ],
-    groove: [
-      "mirrorball dancefloor, rubbery slap bass and bright brass horn stabs",
-      "French filter disco, funky muted guitar chops and shimmering strings",
-      "roller-rink midnight boogie, tight pocket drums and warm clavinet",
-    ],
-    chill: [
-      "cozy rainy cafe, soft tape wobble, mellow piano and gentle vinyl crackle",
-      "quiet ocean breeze, dub organ bubbles and warm offbeat guitar",
-      "floating twilight pads, delicate felt piano and soft distant pulse",
-    ],
-  };
-
-  function detectVibeBucket() {
-    const id = state.preset?.id || "";
-    if (["boom-bap", "jp-rap", "trap"].includes(id)) return "hiphop";
-    if (["rnb", "neo-soul", "jazz"].includes(id)) return "soul";
-    if (["j-pop", "city-pop", "indie-rock", "synthwave"].includes(id)) return "pop";
-    if (["nu-disco", "funk"].includes(id)) return "groove";
-    if (["lofi-chillhop", "reggae", "ambient"].includes(id)) return "chill";
-    return "club";
-  }
-
   dom.vibeCaption.addEventListener("input", () => {
     markVibeDirty(true);
     if (dom.vibeExampleBadge) {
@@ -2230,16 +2223,47 @@
   });
 
   if (dom.btnGenVibe) {
-    dom.btnGenVibe.addEventListener("click", () => {
-      const bucket = detectVibeBucket();
-      const pool = VIBE_EXAMPLES[bucket] || VIBE_EXAMPLES.club;
-      const current = dom.vibeCaption.value.trim();
-      const choices = pool.filter(item => item !== current);
-      const picked = choices[Math.floor(Math.random() * choices.length)] || pool[0];
-      dom.vibeCaption.value = picked;
-      if (dom.vibeExampleBadge) dom.vibeExampleBadge.textContent = `Example · ${bucket}`;
-      markVibeDirty(true);
-      updateGuide();
+    dom.btnGenVibe.addEventListener("click", async () => {
+      const req = readRequest();
+      const snapshotBefore = dom.vibeCaption.value;
+      const seedNote = snapshotBefore.trim();
+      const provider = dom.vibeProvider?.value || "offline";
+      dom.btnGenVibe.disabled = true;
+      if (dom.vibeExampleBadge) dom.vibeExampleBadge.textContent = "Generating…";
+      try {
+        const resp = await fetch("/dj/vibe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            caption: state.preset?.caption || "Deep house",
+            seed_note: seedNote,
+            target_bpm: req.target_bpm,
+            keyscale: req.preferred_keyscale,
+            provider,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        if (!data.vibe || !String(data.vibe).trim()) throw new Error("Empty vibe returned");
+        if (dom.vibeCaption.value !== snapshotBefore) {
+          if (dom.vibeExampleBadge) dom.vibeExampleBadge.textContent = "Kept your newer edits";
+          return;
+        }
+        dom.vibeCaption.value = data.vibe || "";
+        if (dom.vibeExampleBadge) {
+          const labels = { gemini: "Gemini", openai: "OpenAI", offline: "Offline" };
+          const via = labels[data.source] || data.source || "Offline";
+          dom.vibeExampleBadge.textContent = `${via} · ${data.style || "vibe"}`;
+        }
+        markVibeDirty(true);
+        updateGuide();
+      } catch (err) {
+        const msg = err?.message || "Generation failed";
+        if (dom.vibeExampleBadge) dom.vibeExampleBadge.textContent = "Failed (draft kept)";
+        dom.notice.textContent = `Vibe generation failed: ${msg}. Your text was kept.`;
+      } finally {
+        dom.btnGenVibe.disabled = false;
+      }
     });
   }
 
@@ -2262,6 +2286,8 @@
   if (dom.btnGenLyrics) {
     dom.btnGenLyrics.addEventListener("click", async () => {
       const req = readRequest();
+      const snapshotBefore = dom.vibeLyrics.value;
+      const provider = dom.lyricProvider?.value || "offline";
       dom.btnGenLyrics.disabled = true;
       if (dom.lyricsSourceBadge) dom.lyricsSourceBadge.textContent = "Generating…";
       try {
@@ -2270,22 +2296,32 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             caption: req.caption,
+            seed_lyrics: snapshotBefore.trim(),
             target_bpm: req.target_bpm,
             duration: req.duration,
             keyscale: req.preferred_keyscale,
+            provider,
           }),
         });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        if (!data.lyrics || !String(data.lyrics).trim()) throw new Error("Empty lyrics returned");
+        if (dom.vibeLyrics.value !== snapshotBefore) {
+          if (dom.lyricsSourceBadge) dom.lyricsSourceBadge.textContent = "Kept your newer edits";
+          return;
+        }
         dom.vibeLyrics.value = data.lyrics || "";
         if (dom.lyricsSourceBadge) {
-          const via = data.source === "gemini" ? "Gemini" : "Offline";
-          dom.lyricsSourceBadge.textContent = `${via} · ${data.style || "auto"}`;
+          const labels = { gemini: "Gemini", openai: "OpenAI", offline: "Offline" };
+          const via = labels[data.source] || data.source || "Offline";
+          dom.lyricsSourceBadge.textContent = `${via} · ${data.style || "lyrics"}`;
         }
         markVibeDirty(true);
         updateGuide();
-      } catch {
-        if (dom.lyricsSourceBadge) dom.lyricsSourceBadge.textContent = "Generation failed";
+      } catch (err) {
+        const msg = err?.message || "Generation failed";
+        if (dom.lyricsSourceBadge) dom.lyricsSourceBadge.textContent = "Failed (draft kept)";
+        dom.notice.textContent = `Lyric generation failed: ${msg}. Your lyrics were kept.`;
       } finally {
         dom.btnGenLyrics.disabled = false;
       }
@@ -2327,10 +2363,9 @@
   });
 
   dom.steer.addEventListener("click", () => {
-    if (getTextBudget().overLimit) return;
-    state.automatic = readRequest();
+    state.automatic = readRequest({ includePromptAndLyrics: false });
     markVibeDirty(false);
-    dom.notice.textContent = "Auto-mix vibe updated for upcoming generated tracks.";
+    dom.notice.textContent = "Vibe updated for upcoming auto-mix tracks (Prompt & Lyrics ignored).";
   });
 
   dom.replace.addEventListener("click", () => {
@@ -2520,8 +2555,48 @@
   setupDeckControls("A");
   setupDeckControls("B");
 
+  async function loadLyricProviders() {
+    const selects = [dom.lyricProvider, dom.vibeProvider].filter(
+      el => el && typeof el.querySelectorAll === "function"
+    );
+    if (!selects.length) return;
+    try {
+      const resp = await fetch("/dj/lyric-providers");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const p = data.providers || {};
+      const labels = {
+        offline: "Offline",
+        gemini: p.gemini ? "Gemini ✓" : "Gemini (no key)",
+        openai: p.openai ? "OpenAI ✓" : "OpenAI (no key)",
+      };
+      for (const select of selects) {
+        for (const opt of select.querySelectorAll("option")) {
+          if (labels[opt.value]) opt.textContent = labels[opt.value];
+          if (opt.value === "gemini") opt.disabled = !p.gemini;
+          if (opt.value === "openai") opt.disabled = !p.openai;
+        }
+        if ((select.value === "gemini" && !p.gemini) || (select.value === "openai" && !p.openai)) {
+          select.value = "offline";
+        }
+      }
+      if (dom.apiSetupHint) {
+        dom.apiSetupHint.hidden = Boolean(p.gemini && p.openai);
+      }
+    } catch {
+    }
+  }
+
   loadPresets();
+  loadLyricProviders();
   pollAceStatus();
+  if (dom.btnDismissOverlay) {
+    dom.btnDismissOverlay.addEventListener("click", () => {
+      state.overlayDismissed = true;
+      updateGuide();
+    });
+  }
+
   dom.recheck.addEventListener("click", pollAceStatus);
   setInterval(pollAceStatus, 4000);
   setInterval(updateElapsed, 1000);

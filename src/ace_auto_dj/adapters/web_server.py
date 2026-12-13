@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from ace_auto_dj.adapters.ace_http_client import UrllibAceClient
 from ace_auto_dj.adapters.config import ServerConfig
-from ace_auto_dj.adapters.lyric_client import UrllibGeminiLyricClient
+from ace_auto_dj.adapters.lyric_client import UrllibGeminiLyricClient, UrllibOpenAiLyricClient
 from ace_auto_dj.application.service import AutoDjService
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -110,22 +110,20 @@ class AutoDjRequestHandler(BaseHTTPRequestHandler):
 
         if path in ("/", "/index.html"):
             self._serve_static("index.html")
-            return
-        if path.startswith("/static/"):
+        elif path.startswith("/static/"):
             self._serve_static(path.removeprefix("/static/"))
-            return
-        if path == "/dj/presets":
+        elif path == "/dj/presets":
             self._send_json(200, {"presets": service.list_presets()})
-            return
-        if path == "/dj/camelot":
+        elif path == "/dj/lyric-providers":
+            self._send_json(200, service.list_lyric_providers())
+        elif path == "/dj/camelot":
             params = parse_qs(parsed.query)
             raw_key = params.get("key", [""])[0]
             try:
                 self._send_json(200, service.resolve_camelot(raw_key))
             except ValueError as err:
                 self._send_json(400, {"error": str(err)})
-            return
-        if path.startswith("/api/"):
+        elif path.startswith("/api/"):
             proxied = service.proxy_ace(method="GET", api_path=path, query=parsed.query)
             child = self._dj_server().ace_process
             if path == "/api/info" and proxied.status == HTTPStatus.BAD_GATEWAY and child:
@@ -138,9 +136,8 @@ class AutoDjRequestHandler(BaseHTTPRequestHandler):
                 body=proxied.body,
                 no_cache=True,
             )
-            return
-
-        self._send_json(404, {"error": f"Not found: {path}"})
+        else:
+            self._send_json(404, {"error": f"Not found: {path}"})
 
     def do_POST(self) -> None:
         """Route POST requests to the DJ track planner or ACE Music session creation."""
@@ -157,18 +154,25 @@ class AutoDjRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, plan)
             except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as err:
                 self._send_json(400, {"error": str(err)})
-            return
-
-        if path == "/dj/lyrics":
+        elif path == "/dj/lyrics":
             try:
                 payload = _parse_json_object(raw_body)
                 generated = service.generate_lyrics(payload)
                 self._send_json(200, generated)
             except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as err:
                 self._send_json(400, {"error": str(err)})
-            return
-
-        if path.startswith("/api/"):
+            except RuntimeError as err:
+                self._send_json(502, {"error": str(err)})
+        elif path == "/dj/vibe":
+            try:
+                payload = _parse_json_object(raw_body)
+                generated = service.generate_vibe(payload)
+                self._send_json(200, generated)
+            except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as err:
+                self._send_json(400, {"error": str(err)})
+            except RuntimeError as err:
+                self._send_json(502, {"error": str(err)})
+        elif path.startswith("/api/"):
             proxied = service.proxy_ace(
                 method="POST",
                 api_path=path,
@@ -182,9 +186,8 @@ class AutoDjRequestHandler(BaseHTTPRequestHandler):
                 body=proxied.body,
                 no_cache=True,
             )
-            return
-
-        self._send_json(404, {"error": f"Not found: {path}"})
+        else:
+            self._send_json(404, {"error": f"Not found: {path}"})
 
 
 def _parse_json_object(raw_body: bytes) -> dict[str, object]:
@@ -204,6 +207,9 @@ def create_server(
             base_url=config.ace_base_url,
             timeout_seconds=config.timeout_seconds,
         ),
-        lyric_generator=UrllibGeminiLyricClient(),
+        lyric_generators=(
+            UrllibGeminiLyricClient(),
+            UrllibOpenAiLyricClient(),
+        ),
     )
     return AutoDjHttpServer((config.host, config.port), service=resolved_service)

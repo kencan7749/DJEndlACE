@@ -549,3 +549,78 @@ def generate_offline_lyrics(
     sections.extend(["", "[Outro]"])
 
     return ("\n".join(sections), style)
+
+
+_VIBE_NOTES: dict[str, tuple[str, ...]] = {
+    "club": (
+        "late-night rooftop vibe, lush Rhodes chords and shimmering hi-hats",
+        "rainy Tokyo afterhours, cavernous dub chord echoes and rolling sub bass",
+        "sunrise terrace energy, hypnotic analog arpeggios and crisp percussion",
+        "underground warehouse groove, warm tape saturation and deep 4/4 kick",
+    ),
+    "hiphop": (
+        "dusty vinyl crackle, chopped midnight jazz piano and loose MPC swing",
+        "rainy subway commute, moody electric keys and gliding 808 bass",
+        "golden-era rooftop cypher, warm upright bass and crisp snare snaps",
+        "neon alley nightdrive, sparse haunting bells and heavy half-time pocket",
+    ),
+    "soul": (
+        "candlelit lounge, buttery seventh chords and silky electric guitar",
+        "rain on the windowpane, warm Fender Rhodes and laid-back live drums",
+        "velvet midnight slow burn, soft vocal textures and deep round bass",
+    ),
+    "pop": (
+        "sunset coastal highway, glossy chorus guitar and nostalgic 80s synth pads",
+        "neon city rain, sparkling piano hooks and soaring emotional chorus",
+        "golden hour rooftop, jangly guitars and upbeat driving live drums",
+    ),
+    "groove": (
+        "mirrorball dancefloor, rubbery slap bass and bright brass horn stabs",
+        "French filter disco, funky muted guitar chops and shimmering strings",
+        "roller-rink midnight boogie, tight pocket drums and warm clavinet",
+    ),
+    "chill": (
+        "cozy rainy cafe, soft tape wobble, mellow piano and gentle vinyl crackle",
+        "quiet ocean breeze, dub organ bubbles and warm offbeat guitar",
+        "floating twilight pads, delicate felt piano and soft distant pulse",
+    ),
+}
+
+
+def fit_text_budget(text: str, max_chars: int) -> str:
+    """Trim generated text at line boundaries so it never exceeds max_chars."""
+    if max_chars <= 0:
+        return ""
+    stripped = text.strip()
+    if len(stripped) <= max_chars:
+        return stripped
+    lines: list[str] = []
+    used = 0
+    for line in stripped.splitlines():
+        extra = len(line) + (1 if lines else 0)
+        if used + extra > max_chars:
+            break
+        lines.append(line)
+        used += extra
+    if lines:
+        return "\n".join(lines).strip()
+    return stripped[:max_chars].strip()
+
+
+def generate_offline_vibe(
+    caption: str,
+    *,
+    seed_note: str = "",
+    avoid_notes: tuple[str, ...] = (),
+    seed: int | None = None,
+) -> tuple[str, LyricsStyle]:
+    """Generate a concise genre-matched vibe note offline without VRAM."""
+    style = detect_lyric_style(caption)
+    pool = _VIBE_NOTES[style]
+    rng = random.Random(seed)
+    excluded = set(avoid_notes)
+    if seed_note.strip():
+        excluded.add(seed_note.strip())
+    fresh = [item for item in pool if item not in excluded]
+    choices = fresh if fresh else list(pool)
+    return (rng.choice(choices), style)

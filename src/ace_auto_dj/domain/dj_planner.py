@@ -22,6 +22,47 @@ MAX_COMBINED_TEXT_CHARS = 4096
 DEFAULT_KEYSCALE = "A minor"
 DEFAULT_BPM = 122
 
+_VOCAL_FORWARD_KEYWORDS: tuple[str, ...] = (
+    "j-pop",
+    "japanese pop",
+    "city pop",
+    "r&b",
+    "neo soul",
+    "hip hop",
+    "hip-hop",
+    "rap",
+    "indie rock",
+    "reggae",
+    "nu-disco",
+    "funk",
+)
+_VOCAL_FORWARD_PATTERN: tuple[bool, ...] = (False, True, True, False, True, False, True)
+_CLUB_VOCAL_PATTERN: tuple[bool, ...] = (False, True, False, False, True, False, True, False)
+_VOCAL_FORWARD_MAX_STREAK = 2
+_CLUB_MAX_INST_STREAK = 3
+
+
+def should_include_auto_vocals(
+    caption: str,
+    track_index: int,
+    recent_vocals: tuple[bool, ...] = (),
+) -> bool:
+    """Decide whether Vocals=Auto adds vocals using genre affinity and recent history."""
+    if track_index <= 0:
+        return False
+    lower = caption.lower()
+    vocal_forward = any(kw in lower for kw in _VOCAL_FORWARD_KEYWORDS)
+    max_vocal_streak = _VOCAL_FORWARD_MAX_STREAK if vocal_forward else 1
+    max_inst_streak = _VOCAL_FORWARD_MAX_STREAK if vocal_forward else _CLUB_MAX_INST_STREAK
+    pattern = _VOCAL_FORWARD_PATTERN if vocal_forward else _CLUB_VOCAL_PATTERN
+
+    if len(recent_vocals) >= max_vocal_streak and all(recent_vocals[-max_vocal_streak:]):
+        return False
+    if len(recent_vocals) >= max_inst_streak and not any(recent_vocals[-max_inst_streak:]):
+        return True
+    return pattern[track_index % len(pattern)]
+
+
 _MOVE_CYCLE: tuple[tuple[TransitionMove, str], ...] = (
     ("up", "+1 Energy"),
     ("same", "Key Lock"),
