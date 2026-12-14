@@ -923,3 +923,59 @@ test("auto-hold loop prevents silence when next track is delayed and crossfades 
   assert.equal(get("deck-A-state").textContent, "MIXING OUT");
   assert.equal(get("deck-B-state").textContent, "MIXING IN");
 });
+
+test("manual SYNC aligns beat phase on cued deck and monitors LOCKED -> DRIFT -> re-LOCKED", async () => {
+  const { get, start, advance, runTimers } = mixer(true, false, [], { duration: 90 });
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("deck-B-state").textContent, "CUED");
+
+  // Advance Deck A to 10.75s (beat 1.5 inside bar at 120 BPM) and click manual SYNC on Deck B
+  advance(10.75);
+  const syncB = get("deck-B-sync");
+  syncB.click();
+  assert.equal(syncB.textContent, "LOCKED");
+  assert.equal(syncB.classList.contains("sync-locked"), true);
+
+  // Change Deck A pitch to +4% => Deck B immediately detects tempo DRIFT
+  get("deck-A-pitch").value = "4";
+  get("deck-A-pitch").input();
+  assert.equal(syncB.textContent, "DRIFT");
+  assert.equal(syncB.classList.contains("sync-drift"), true);
+
+  // Clicking SYNC while in DRIFT re-locks Deck B to Deck A's new tempo & phase
+  syncB.click();
+  assert.equal(syncB.textContent, "LOCKED");
+  assert.equal(syncB.classList.contains("sync-locked"), true);
+  assert.equal(get("deck-B-pitch-val").textContent, "+4.0%");
+
+  // Clicking SYNC while already LOCKED unlocks and resets pitch to 0%
+  syncB.click();
+  assert.equal(syncB.textContent, "SYNC");
+  assert.equal(syncB.classList.contains("sync-locked"), false);
+  assert.equal(get("deck-B-pitch-val").textContent, "0.0%");
+});
+
+test("BeatSync phrase scheduling picks 8/16/32 bars and pre-schedules exact Web Audio timestamp", () => {
+  assert.equal(BeatSync.choosePhraseBars(10, 120, 60), 8);
+  assert.equal(BeatSync.choosePhraseBars(10, 120, 96), 16);
+  assert.equal(BeatSync.choosePhraseBars(16, 120, 180), 32);
+
+  // 120 BPM => 16 bars = 32s; boundaries at 0, 32, 64, 96...
+  // On a 74s track with 10s crossfade, at elapsed=63.8s, next 16-bar boundary is 64.0s (0.2s ahead <= 0.35s lookahead)
+  const deck = { bpm: 120, analyzedBpm: 120, barOffset: 0, pitchRate: 1.0, duration: 74 };
+  const plan = BeatSync.computeScheduledCrossfade(deck, 63.8, 10, 0.35);
+  assert.equal(plan.shouldTrigger, true);
+  assert.ok(Math.abs(plan.delayRealSec - 0.2) < 0.001, `expected 0.2s pre-schedule delay, got ${plan.delayRealSec}`);
+  assert.equal(plan.phraseBars, 8);
+
+  // Verify TEMPO state when BPM matches but beat phase is off by half a beat
+  const dA = { buffer: {}, bpm: 120, analyzedBpm: 120, barOffset: 0, pitchRate: 1.0, synced: false };
+  const dB = { buffer: {}, bpm: 120, analyzedBpm: 120, barOffset: 0, pitchRate: 1.0, synced: true };
+  assert.equal(BeatSync.evaluateSyncState(dB, dA, 10.25, 10.0), "TEMPO");
+  assert.equal(BeatSync.evaluateSyncState(dB, dA, 10.01, 10.0), "LOCKED");
+});

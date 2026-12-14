@@ -38,6 +38,9 @@ button:hover:enabled, #drop:hover, #drop:focus-within, fieldset label:hover { bo
 .btn-primary, #enqueue { background: var(--signal); color: #161816; border-color: transparent; }
 .running, .btn-accent:enabled, .selected, .dirty, fieldset label:has(:checked) { background: var(--paper); color: #161816; border-color: var(--paper); }
 .btn-mini { padding: 3px 8px; font-size: 11px; font-weight: 600; min-height: 26px; }
+.btn-mini.sync-locked { border-color: #97dda4; color: #97dda4; background: rgba(151, 221, 164, 0.14); }
+.btn-mini.sync-tempo { border-color: var(--warn); color: var(--warn); background: rgba(225, 216, 151, 0.14); }
+.btn-mini.sync-drift { border-color: var(--signal); color: var(--signal); background: rgba(255, 129, 75, 0.16); }
 .status-cluster { gap: 14px; }
 .mini-slider input { width: 88px; }
 input { accent-color: var(--signal); }

@@ -100,6 +100,7 @@
       autoHoldLoop: false,
       autoHoldSince: 0,
       synced: false,
+      syncState: "OFF",
       keyscale: null,
       camelot: null,
       caption: "",
@@ -322,6 +323,38 @@
     return amount < 0 ? `LPF ${Math.abs(amount)}%` : `HPF ${amount}%`;
   }
 
+  function updateDeckSyncUi(deck) {
+    const d = dom.decks[deck.id];
+    if (!d || !d.sync) return;
+    const other = state.decks[otherDeckId(deck.id)];
+    const loaded = Boolean(deck.buffer);
+    const syncState = BeatSync.evaluateSyncState(
+      deck,
+      other,
+      getDeckElapsed(deck),
+      getDeckElapsed(other)
+    );
+    deck.syncState = syncState;
+    d.sync.disabled = !loaded || !deck.bpm || !other.bpm;
+    d.sync.classList.toggle("active", deck.synced);
+    d.sync.classList.toggle("sync-locked", syncState === "LOCKED");
+    d.sync.classList.toggle("sync-tempo", syncState === "TEMPO");
+    d.sync.classList.toggle("sync-drift", syncState === "DRIFT");
+    if (syncState === "LOCKED") {
+      d.sync.textContent = "LOCKED";
+      d.sync.title = "BPM and beat phase locked — click to unlock";
+    } else if (syncState === "TEMPO") {
+      d.sync.textContent = "TEMPO";
+      d.sync.title = "BPM matched, beat phase offset — click to re-lock phase";
+    } else if (syncState === "DRIFT") {
+      d.sync.textContent = "DRIFT";
+      d.sync.title = "Tempo drifted from other deck — click to re-lock";
+    } else {
+      d.sync.textContent = "SYNC";
+      d.sync.title = "Match BPM and beat phase to the other deck";
+    }
+  }
+
   function renderDeckMetadata(deck) {
     const d = dom.decks[deck.id];
     const effectiveBpm = deck.bpm ? Math.round(deck.bpm * deck.pitchRate) : null;
@@ -351,11 +384,7 @@
       d.play.classList.toggle("active", audible);
     }
     if (d.cue) d.cue.disabled = !loaded;
-    if (d.sync) {
-      const other = state.decks[otherDeckId(deck.id)];
-      d.sync.disabled = !loaded || !deck.bpm || !other.bpm;
-      d.sync.classList.toggle("active", deck.synced);
-    }
+    updateDeckSyncUi(deck);
     if (d.save) {
       d.save.hidden = !deck.sessionId;
       if (deck.sessionId) {
@@ -1269,7 +1298,7 @@
     }
   }
 
-  function startCrossfade(fromId, toId) {
+  function startCrossfade(fromId, toId, options = {}) {
     if (state.mixing || state.manualBlend) return;
     const outDeck = state.decks[fromId];
     const inDeck = state.decks[toId];
@@ -1277,11 +1306,17 @@
 
     const ctx = ensureAudioContext();
     const now = ctx.currentTime;
+    const startAt = Math.max(now, options.scheduledAt ?? now);
+    const preDelay = startAt - now;
     if (outDeck.autoHoldLoop) {
       releaseDeckLoop(outDeck);
     }
-    const elapsedOut = getDeckElapsed(outDeck);
-    const remainingOut = Math.max(0.5, getDeckRealRemaining(outDeck));
+    const elapsedOutNow = getDeckElapsed(outDeck);
+    const elapsedOutAtStart = Math.min(outDeck.duration, elapsedOutNow + preDelay * outDeck.pitchRate);
+    const remainingOut = Math.max(
+      0.5,
+      BeatSync.computeRealRemaining(outDeck.duration, elapsedOutAtStart, outDeck.pitchRate)
+    );
 
     if (outDeck.bpm && inDeck.bpm && !inDeck.synced && Math.abs(inDeck.pitchRate - 1.0) < 0.001) {
       const targetEffBpm = getDeckEffectiveBpm(outDeck) * outDeck.pitchRate;
@@ -1292,7 +1327,7 @@
       }
     }
     if (inDeck.playheadOffset === 0 && (outDeck.beatConfidence >= 0.15 || inDeck.beatConfidence >= 0.15)) {
-      const aligned = BeatSync.computePhaseAlignedStart(outDeck, inDeck, elapsedOut);
+      const aligned = BeatSync.computePhaseAlignedStart(outDeck, inDeck, elapsedOutAtStart);
       inDeck.playheadOffset = aligned.startOffset;
     }
 
@@ -1303,31 +1338,31 @@
 
     const initialInHp = useBassSwap ? BASS_CUT_HZ : LOW_PASS_OPEN_HZ;
     const inSource = createPlaybackNodes(inDeck, 0.0, initialInHp);
-    inDeck.startCtxTime = now;
-    inSource.start(now, inDeck.playheadOffset);
+    inDeck.startCtxTime = startAt;
+    inSource.start(startAt, inDeck.playheadOffset);
 
     const { outCurve, inCurve } = buildEqualPowerCurves(CURVE_SAMPLES);
     if (outDeck.gainNode) {
-      outDeck.gainNode.gain.cancelScheduledValues(now);
-      outDeck.gainNode.gain.setValueCurveAtTime(outCurve, now, fadeSec);
+      outDeck.gainNode.gain.cancelScheduledValues(startAt);
+      outDeck.gainNode.gain.setValueCurveAtTime(outCurve, startAt, fadeSec);
     }
-    inDeck.gainNode.gain.cancelScheduledValues(now);
-    inDeck.gainNode.gain.setValueCurveAtTime(inCurve, now, fadeSec);
+    inDeck.gainNode.gain.cancelScheduledValues(startAt);
+    inDeck.gainNode.gain.setValueCurveAtTime(inCurve, startAt, fadeSec);
 
     if (useBassSwap) {
       const { outHz, inHz } = buildBassSwapCurves(CURVE_SAMPLES);
       if (outDeck.filter && !state.lowKill[outDeck.id]) {
-        outDeck.filter.frequency.cancelScheduledValues(now);
-        outDeck.filter.frequency.setValueCurveAtTime(outHz, now, fadeSec);
+        outDeck.filter.frequency.cancelScheduledValues(startAt);
+        outDeck.filter.frequency.setValueCurveAtTime(outHz, startAt, fadeSec);
       }
       if (inDeck.filter && !state.lowKill[inDeck.id]) {
-        inDeck.filter.frequency.cancelScheduledValues(now);
-        inDeck.filter.frequency.setValueCurveAtTime(inHz, now, fadeSec);
+        inDeck.filter.frequency.cancelScheduledValues(startAt);
+        inDeck.filter.frequency.setValueCurveAtTime(inHz, startAt, fadeSec);
       }
     }
 
     state.mixing = true;
-    state.mixStartCtxTime = now;
+    state.mixStartCtxTime = startAt;
     state.mixDuration = fadeSec;
     state.mixFrom = fromId;
     state.mixTo = toId;
@@ -1336,7 +1371,8 @@
     setDeckStatus(outDeck, "MIXING_OUT");
     setDeckStatus(inDeck, "MIXING_IN");
     addHistoryEntry(inDeck);
-    dom.mixStatusLabel.textContent = `MIXING ${fromId} → ${toId} (${Math.round(fadeSec)}s)`;
+    const phraseTag = options.phraseBars && options.phraseBars >= 8 ? ` · ${options.phraseBars}-bar` : "";
+    dom.mixStatusLabel.textContent = `MIXING ${fromId} → ${toId} (${Math.round(fadeSec)}s${phraseTag})`;
     scheduleFrame();
   }
 
@@ -1865,6 +1901,8 @@
     }
 
     const now = state.audioCtx.currentTime;
+    updateDeckSyncUi(state.decks.A);
+    updateDeckSyncUi(state.decks.B);
 
     if (state.mixing) {
       const p = Math.min(1, Math.max(0, (now - state.mixStartCtxTime) / state.mixDuration));
@@ -1923,8 +1961,10 @@
         if (dom.mixCountdown) dom.mixCountdown.textContent = "HOLD LOOP";
         if (standby.status === "CUED") {
           const heldSec = Math.max(0, now - active.autoHoldSince);
-          if (BeatSync.isNearPhraseBoundary(active, elapsed, 0.45) || heldSec >= barRealSec) {
-            startCrossfade(active.id, standby.id);
+          const nextBar = BeatSync.computeNextPhraseBoundary(active, elapsed, 1);
+          if (nextBar.delayRealSec <= 0.35 || BeatSync.isNearPhraseBoundary(active, elapsed, 0.45) || heldSec >= barRealSec) {
+            const delay = nextBar.delayRealSec <= 0.35 ? nextBar.delayRealSec : 0;
+            startCrossfade(active.id, standby.id, { scheduledAt: now + delay, phraseBars: 1 });
           }
         } else {
           dom.mixStatusLabel.textContent = "HOLDING LOOP · WAITING FOR NEXT TRACK…";
@@ -1942,12 +1982,12 @@
       }
 
       if (standby.status === "CUED") {
-        const phraseReady =
-          active.beatConfidence >= 0.15 &&
-          realRemaining <= crossfadeSec + barRealSec &&
-          BeatSync.isNearPhraseBoundary(active, elapsed, 0.35);
-        if (realRemaining <= crossfadeSec || phraseReady) {
-          startCrossfade(active.id, standby.id);
+        const plan = BeatSync.computeScheduledCrossfade(active, elapsed, crossfadeSec, 0.35);
+        if (plan.shouldTrigger) {
+          startCrossfade(active.id, standby.id, {
+            scheduledAt: now + plan.delayRealSec,
+            phraseBars: plan.phraseBars,
+          });
         }
       } else if (realRemaining <= Math.max(crossfadeSec, 8) && active.duration >= 12) {
         if (engageAutoHoldLoop(active, elapsed)) {
@@ -2455,6 +2495,7 @@
       }
     }
     renderDeckMetadata(deck);
+    updateDeckSyncUi(state.decks[otherDeckId(deck.id)]);
   }
 
   function toggleDeckPlayPause(deckId) {
@@ -2550,18 +2591,54 @@
     return true;
   }
 
+  function alignDeckPhaseTo(deck, other) {
+    if (!deck.buffer || !other.buffer) return;
+    const elapsedOther = getDeckElapsed(other);
+    if (isDeckAudible(deck) && state.audioCtx) {
+      const elapsedDeck = getDeckElapsed(deck);
+      const nudge = BeatSync.computeLivePhaseNudge(other, deck, elapsedOther, elapsedDeck);
+      if (Math.abs(nudge.deltaSec) > 0.015) {
+        const targetOffset = Math.max(0, Math.min(deck.duration - 0.05, elapsedDeck + nudge.deltaSec));
+        const prevGain = deck.currentGain || 1.0;
+        const prevHp = deck.bassCut ? BASS_CUT_HZ : LOW_PASS_OPEN_HZ;
+        stopDeckNodes(deck);
+        deck.playheadOffset = targetOffset;
+        deck.vinylAngle = (targetOffset / VINYL_SEC_PER_TURN) * Math.PI * 2;
+        const src = createPlaybackNodes(deck, prevGain, prevHp);
+        deck.startCtxTime = state.audioCtx.currentTime;
+        src.start(deck.startCtxTime, targetOffset);
+        deck.waveDirty = true;
+      }
+      return;
+    }
+    const aligned = BeatSync.computePhaseAlignedStart(other, deck, elapsedOther);
+    deck.playheadOffset = aligned.startOffset;
+    deck.vinylAngle = (deck.playheadOffset / VINYL_SEC_PER_TURN) * Math.PI * 2;
+    deck.waveDirty = true;
+  }
+
   function toggleDeckSync(deckId) {
     const deck = state.decks[deckId];
     const other = state.decks[otherDeckId(deckId)];
     if (!deck.buffer || !deck.bpm || !other.bpm) return;
-    if (deck.synced) {
+    const currentSyncState = BeatSync.evaluateSyncState(
+      deck,
+      other,
+      getDeckElapsed(deck),
+      getDeckElapsed(other)
+    );
+    if (deck.synced && currentSyncState === "LOCKED") {
       setDeckPitch(deck, 1.0, false);
       return;
     }
     const targetBpm = getDeckEffectiveBpm(other) * other.pitchRate;
     const sync = BeatSync.computeSyncPitch(getDeckEffectiveBpm(deck), targetBpm);
     setDeckPitch(deck, sync.requestedRate, sync.inRange);
-    if (!sync.inRange && dom.notice) {
+    if (sync.inRange) {
+      alignDeckPhaseTo(deck, other);
+      renderDeckMetadata(deck);
+      scheduleFrame();
+    } else if (dom.notice) {
       const pct = Math.round((sync.rate - 1) * 100);
       dom.notice.textContent = `Deck ${deckId} BPM is outside ±8% SYNC range (clamped to ${pct > 0 ? "+" : ""}${pct}%).`;
     }

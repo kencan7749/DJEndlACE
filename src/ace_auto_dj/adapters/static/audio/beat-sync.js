@@ -250,6 +250,100 @@
     };
   }
 
+  function computeLivePhaseNudge(outDeck, inDeck, elapsedOut, elapsedIn) {
+    const outBpm = outDeck.analyzedBpm || outDeck.bpm || 120;
+    const inBpm = inDeck.analyzedBpm || inDeck.bpm || 120;
+    const outBeatSec = 60 / outBpm;
+    const inBeatSec = 60 / inBpm;
+    const outBeatOffset = outDeck.barOffset ?? outDeck.beatOffset ?? 0;
+    const inBeatOffset = inDeck.barOffset ?? inDeck.beatOffset ?? 0;
+
+    const outPhase = positiveMod((elapsedOut - outBeatOffset) / outBeatSec, 1);
+    const inPhase = positiveMod((elapsedIn - inBeatOffset) / inBeatSec, 1);
+    let diffBeats = outPhase - inPhase;
+    if (diffBeats > 0.5) diffBeats -= 1;
+    if (diffBeats < -0.5) diffBeats += 1;
+    return {
+      diffBeats,
+      deltaSec: diffBeats * inBeatSec,
+    };
+  }
+
+  function evaluateSyncState(deck, other, elapsedDeck, elapsedOther) {
+    if (!deck || !deck.synced || !deck.buffer || !other || !other.buffer || !deck.bpm || !other.bpm) {
+      return "OFF";
+    }
+    const deckEffBpm = (deck.analyzedBpm || deck.bpm) * (deck.pitchRate || 1.0);
+    const otherEffBpm = (other.analyzedBpm || other.bpm) * (other.pitchRate || 1.0);
+    if (Math.abs(deckEffBpm - otherEffBpm) > 0.35) {
+      return "DRIFT";
+    }
+    const { diffBeats } = computeLivePhaseNudge(other, deck, elapsedOther, elapsedDeck);
+    return Math.abs(diffBeats) <= 0.08 ? "LOCKED" : "TEMPO";
+  }
+
+  function choosePhraseBars(crossfadeSec, bpm, duration) {
+    const barSec = (4 * 60) / (bpm || 120);
+    if (duration >= 150 && crossfadeSec >= 16 && duration >= barSec * 36) return 32;
+    if (duration >= 80 && duration >= barSec * 20) return 16;
+    if (duration >= 40 && duration >= barSec * 10) return 8;
+    return 1;
+  }
+
+  function computeNextPhraseBoundary(deck, elapsed, phraseBars = 16) {
+    const bpm = deck.analyzedBpm || deck.bpm || 120;
+    const rate = Math.max(0.5, deck.pitchRate || 1.0);
+    const beatSec = 60 / bpm;
+    const phraseSec = beatSec * 4 * Math.max(1, phraseBars);
+    const barOffset = deck.barOffset ?? deck.beatOffset ?? 0;
+    const idx = Math.ceil((elapsed - barOffset - 1e-6) / phraseSec);
+    const boundarySec = barOffset + Math.max(0, idx) * phraseSec;
+    const delayRealSec = Math.max(0, (boundarySec - elapsed) / rate);
+    return {
+      boundarySec,
+      delayRealSec,
+      phraseBars,
+    };
+  }
+
+  function computeScheduledCrossfade(deck, elapsed, crossfadeSec, lookaheadSec = 0.35) {
+    const bpm = deck.analyzedBpm || deck.bpm || 120;
+    const rate = Math.max(0.5, deck.pitchRate || 1.0);
+    const realRemaining = computeRealRemaining(deck.duration, elapsed, rate);
+    const preferredBars = choosePhraseBars(crossfadeSec, bpm, deck.duration);
+    const candidates = [preferredBars, 16, 8, 4, 1].filter((v, i, arr) => v <= preferredBars && arr.indexOf(v) === i);
+    const barRealSec = (4 * 60) / (bpm * rate);
+
+    for (const bars of candidates) {
+      const next = computeNextPhraseBoundary(deck, elapsed, bars);
+      const remainingAtBoundary = realRemaining - next.delayRealSec;
+      const inMixWindow =
+        remainingAtBoundary >= Math.max(2.0, crossfadeSec - barRealSec * 1.5) &&
+        remainingAtBoundary <= crossfadeSec + barRealSec * (bars >= 8 ? 2.0 : 1.0);
+      if (inMixWindow && next.delayRealSec <= lookaheadSec) {
+        return {
+          shouldTrigger: true,
+          delayRealSec: next.delayRealSec,
+          phraseBars: bars,
+        };
+      }
+    }
+
+    if (realRemaining <= crossfadeSec) {
+      const nextBar = computeNextPhraseBoundary(deck, elapsed, 1);
+      const delay = nextBar.delayRealSec <= lookaheadSec && realRemaining - nextBar.delayRealSec >= 1.5
+        ? nextBar.delayRealSec
+        : 0;
+      return {
+        shouldTrigger: true,
+        delayRealSec: delay,
+        phraseBars: 1,
+      };
+    }
+
+    return { shouldTrigger: false, delayRealSec: 0, phraseBars: preferredBars };
+  }
+
   function isNearPhraseBoundary(deck, elapsed, toleranceBeats = 0.35, barBeats = 4) {
     const bpm = deck.analyzedBpm || deck.bpm || 120;
     const beatSec = 60 / bpm;
@@ -328,6 +422,11 @@
     computeSyncPitch,
     analyzeTrackGrid,
     computePhaseAlignedStart,
+    computeLivePhaseNudge,
+    evaluateSyncState,
+    choosePhraseBars,
+    computeNextPhraseBoundary,
+    computeScheduledCrossfade,
     isNearPhraseBoundary,
     computeHoldLoopWindow,
   };
