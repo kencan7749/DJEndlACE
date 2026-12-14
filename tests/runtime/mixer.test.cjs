@@ -3,7 +3,19 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
-const script = fs.readFileSync(path.join(__dirname, "../../src/ace_auto_dj/adapters/static/app.js"), "utf8");
+const mixerCurvesScript = fs.readFileSync(
+  path.join(__dirname, "../../src/ace_auto_dj/adapters/static/audio/mixer-curves.js"),
+  "utf8"
+);
+const beatSyncScript = fs.readFileSync(
+  path.join(__dirname, "../../src/ace_auto_dj/adapters/static/audio/beat-sync.js"),
+  "utf8"
+);
+const script = `${mixerCurvesScript}\n${beatSyncScript}\n${fs.readFileSync(
+  path.join(__dirname, "../../src/ace_auto_dj/adapters/static/app.js"),
+  "utf8"
+)}`;
+const BeatSync = require("../../src/ace_auto_dj/adapters/static/audio/beat-sync.js");
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function mixer(ready, fail, presets = [], options = {}) {
@@ -764,4 +776,150 @@ test("a local process starting before the ACE port opens shows warming up, not o
   await flush();
   assert.match(get("session-guide").textContent, /warming up/i);
   assert.equal(start.disabled, true);
+});
+
+test("BeatSync.analyzeTrackGrid detects actual BPM and beat phase from kick transients", () => {
+  const sampleRate = 24000;
+  const duration = 20;
+  const samples = new Float32Array(sampleRate * duration);
+  const trueBpm = 124;
+  const beatSec = 60 / trueBpm;
+  const offsetSec = 0.15;
+  let beatIndex = 0;
+  for (let t = offsetSec; t < duration - 0.1; t += beatSec) {
+    const amp = beatIndex % 4 === 0 ? 1.0 : 0.72;
+    const startIdx = Math.floor(t * sampleRate);
+    const kickLen = Math.floor(0.06 * sampleRate);
+    for (let i = 0; i < kickLen && startIdx + i < samples.length; i++) {
+      const env = Math.exp(-i / (0.015 * sampleRate));
+      samples[startIdx + i] += amp * env * Math.sin((2 * Math.PI * 65 * i) / sampleRate);
+    }
+    beatIndex++;
+  }
+  const fakeBuf = {
+    duration,
+    sampleRate,
+    length: samples.length,
+    numberOfChannels: 1,
+    getChannelData: () => samples,
+  };
+  const withHint = BeatSync.analyzeTrackGrid(fakeBuf, 120);
+  assert.ok(Math.abs(withHint.bpm - trueBpm) <= 0.6, `expected ~${trueBpm}, got ${withHint.bpm}`);
+  assert.ok(withHint.confidence > 0.3, `expected confidence > 0.3, got ${withHint.confidence}`);
+  const phaseErr = Math.min(
+    Math.abs(withHint.beatOffset - offsetSec),
+    Math.abs(withHint.beatOffset - (offsetSec - beatSec)),
+    Math.abs(withHint.beatOffset - (offsetSec + beatSec))
+  );
+  assert.ok(phaseErr <= 0.03, `expected beatOffset ~${offsetSec}, got ${withHint.beatOffset}`);
+
+  const noHint = BeatSync.analyzeTrackGrid(fakeBuf, 0);
+  assert.ok(Math.abs(noHint.bpm - trueBpm) <= 0.6, `expected blind BPM ~${trueBpm}, got ${noHint.bpm}`);
+});
+
+test("BeatSync.computePhaseAlignedStart locks incoming beat phase to outgoing deck", () => {
+  const outDeck = { bpm: 120, analyzedBpm: 120, beatOffset: 0, barOffset: 0, pitchRate: 1.0 };
+  const inDeck = { bpm: 120, analyzedBpm: 120, beatOffset: 0.1, barOffset: 0.1, duration: 90, playheadOffset: 0 };
+  // At 60.5s, outDeck is on beat 1 of a 4-beat bar (0.5s past downbeat)
+  const aligned = BeatSync.computePhaseAlignedStart(outDeck, inDeck, 60.5);
+  assert.ok(Math.abs(aligned.startOffset - 0.6) < 0.001, `expected 0.6s, got ${aligned.startOffset}`);
+});
+
+test("releasing a loop preserves exact playhead position instead of jumping ahead", async () => {
+  const { get, start, advance } = mixer(true, false, [], { duration: 90 });
+  await flush();
+  start.click();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+
+  // Play to t=20s and engage 4-beat loop (2.0s at 120 BPM => [20, 22))
+  advance(20);
+  const loop4 = get("loop-A-4");
+  loop4.click();
+  assert.equal(loop4.classList.contains("active"), true);
+
+  // Stay inside the loop for 15s (7.5 wraps => audio is at 21.0s)
+  advance(35);
+  assert.match(get("deck-A-time").textContent, /^00:21 \/ -01:0[89]$/);
+
+  // Release the loop and advance 1s => should be at 22s, NOT 36s
+  loop4.click();
+  assert.equal(loop4.classList.contains("active"), false);
+  advance(36);
+  assert.match(get("deck-A-time").textContent, /^00:22 \/ -01:0[78]$/);
+});
+
+test("auto-crossfade accounts for pitchRate when computing wall-clock remaining time", async () => {
+  const { get, start, runScheduler, runTimers } = mixer(true, false, [], { duration: 90 });
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("deck-B-state").textContent, "CUED");
+
+  // Pitch Deck A up to +8% (1.08x)
+  get("deck-A-pitch").value = "8";
+  get("deck-A-pitch").input();
+
+  // At t=73.5s, buffer elapsed = 79.38s (buffer remaining 10.62s > 10s crossfade),
+  // but real wall-clock remaining = 10.62 / 1.08 = 9.83s <= 10s!
+  runScheduler(73.5);
+  assert.equal(get("deck-A-state").textContent, "MIXING OUT");
+  assert.equal(get("deck-B-state").textContent, "MIXING IN");
+});
+
+test("SYNC does not light up active when BPM difference exceeds +-8% clamp", async () => {
+  const { get, start, runTimers } = mixer(true, false, [], { duration: 90 });
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("deck-B-state").textContent, "CUED");
+
+  // Both decks start at 120 BPM => within +-8% => SYNC activates
+  get("deck-B-sync").click();
+  assert.equal(get("deck-B-sync").classList.contains("active"), true);
+  get("deck-B-sync").click();
+  assert.equal(get("deck-B-sync").classList.contains("active"), false);
+
+  // Verify BeatSync.computeSyncPitch rejects out-of-range ratios cleanly
+  const outOfRange = BeatSync.computeSyncPitch(100, 120);
+  assert.equal(outOfRange.rate, 1.08);
+  assert.equal(outOfRange.inRange, false);
+  const inRange = BeatSync.computeSyncPitch(120, 124);
+  assert.equal(inRange.inRange, true);
+  assert.ok(Math.abs(inRange.rate - 124 / 120) < 0.001);
+});
+
+test("auto-hold loop prevents silence when next track is delayed and crossfades once ready", async () => {
+  const { get, start, runScheduler, runTimers } = mixer(true, false, [], { duration: 90 });
+  await flush();
+  start.click();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  // Deck B is still EMPTY (grace timer has not run yet)
+  assert.equal(get("deck-B-state").textContent, "EMPTY");
+
+  // Advance near track end (t=83s, 7s remaining <= 10s crossfade) without Deck B ready
+  runScheduler(83);
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("mix-countdown").textContent, "HOLD LOOP");
+  assert.match(get("mix-status-label").textContent, /HOLDING LOOP/);
+
+  // Advance well past original 90s duration (t=105s) — playback still holds with no silence!
+  runScheduler(105);
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("mix-countdown").textContent, "HOLD LOOP");
+
+  // Now let Deck B finish generating (CUED) and advance to next bar => releases loop & crossfades!
+  runTimers();
+  await flush();
+  assert.equal(get("deck-B-state").textContent, "CUED");
+  runScheduler(108);
+  assert.equal(get("deck-A-state").textContent, "MIXING OUT");
+  assert.equal(get("deck-B-state").textContent, "MIXING IN");
 });

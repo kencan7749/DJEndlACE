@@ -1,8 +1,11 @@
 (() => {
   "use strict";
 
-  const LOW_PASS_OPEN_HZ = 20;
-  const BASS_CUT_HZ = 280;
+  const BeatSync = globalThis.DJBeatSync;
+  const MixerCurves = globalThis.DJMixerCurves;
+
+  const LOW_PASS_OPEN_HZ = MixerCurves ? MixerCurves.LOW_PASS_OPEN_HZ : 20;
+  const BASS_CUT_HZ = MixerCurves ? MixerCurves.BASS_CUT_HZ : 280;
   const CURVE_SAMPLES = 64;
   const VINYL_SEC_PER_TURN = 1.8;
   const PRELOAD_GRACE_MS = 8000;
@@ -85,11 +88,17 @@
       cuePoint: 0,
       duration: 0,
       bpm: null,
+      analyzedBpm: null,
+      beatOffset: 0,
+      barOffset: 0,
+      beatConfidence: 0,
       pitchRate: 1.0,
       filterAmount: 0,
       loopBeats: 0,
       loopStart: 0,
       loopEnd: 0,
+      autoHoldLoop: false,
+      autoHoldSince: 0,
       synced: false,
       keyscale: null,
       camelot: null,
@@ -205,11 +214,7 @@
   }
 
   function formatTime(sec) {
-    if (!Number.isFinite(sec) || sec < 0) return "00:00";
-    const total = Math.floor(sec);
-    const m = Math.floor(total / 60);
-    const s = total % 60;
-    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    return MixerCurves ? MixerCurves.formatTime(sec) : "00:00";
   }
 
   function ensureAudioContext() {
@@ -252,40 +257,23 @@
   }
 
   function buildEqualPowerCurves(samples) {
-    const outCurve = new Float32Array(samples);
-    const inCurve = new Float32Array(samples);
-    for (let i = 0; i < samples; i++) {
-      const p = i / (samples - 1);
-      const angle = p * (Math.PI / 2);
-      outCurve[i] = Math.cos(angle);
-      inCurve[i] = Math.sin(angle);
-    }
-    return { outCurve, inCurve };
+    return MixerCurves.buildEqualPowerCurves(samples);
   }
 
   function computeBassSwapPair(p) {
-    const clamped = Math.max(0, Math.min(1, p));
-    const swapStart = 0.42;
-    const swapEnd = 0.58;
-    if (clamped <= swapStart) return [LOW_PASS_OPEN_HZ, BASS_CUT_HZ];
-    if (clamped >= swapEnd) return [BASS_CUT_HZ, LOW_PASS_OPEN_HZ];
-    const t = (clamped - swapStart) / (swapEnd - swapStart);
-    const smooth = t * t * (3 - 2 * t);
-    return [
-      LOW_PASS_OPEN_HZ * Math.pow(BASS_CUT_HZ / LOW_PASS_OPEN_HZ, smooth),
-      BASS_CUT_HZ * Math.pow(LOW_PASS_OPEN_HZ / BASS_CUT_HZ, smooth),
-    ];
+    return MixerCurves.computeBassSwapPair(p);
   }
 
   function buildBassSwapCurves(samples) {
-    const outHz = new Float32Array(samples);
-    const inHz = new Float32Array(samples);
-    for (let i = 0; i < samples; i++) {
-      const [o, n] = computeBassSwapPair(i / (samples - 1));
-      outHz[i] = o;
-      inHz[i] = n;
-    }
-    return { outHz, inHz };
+    return MixerCurves.buildBassSwapCurves(samples);
+  }
+
+  function getDeckEffectiveBpm(deck) {
+    return deck.analyzedBpm || deck.bpm || 120;
+  }
+
+  function getDeckRealRemaining(deck) {
+    return BeatSync.computeRealRemaining(deck.duration, getDeckElapsed(deck), deck.pitchRate);
   }
 
   function isDeckAudible(deck) {
@@ -1099,13 +1087,20 @@
 
     const resolvedDeckId = state.activeDeck === deckId ? otherDeckId(deckId) : deckId;
     const deck = state.decks[resolvedDeckId];
+    const grid = BeatSync.analyzeTrackGrid(decoded, meta.bpm || 0);
+    const analyzedBpm = grid.confidence >= 0.2 ? grid.bpm : null;
+    const resolvedDeckBpm = meta.bpm || (analyzedBpm ? Math.round(analyzedBpm) : null);
     stopDeckNodes(deck);
     Object.assign(deck, createEmptyDeck(resolvedDeckId), {
       sessionId: meta.sessionId,
       buffer: decoded,
       duration: decoded.duration,
       peaks: computePeaks(decoded, 240),
-      bpm: meta.bpm,
+      bpm: resolvedDeckBpm,
+      analyzedBpm,
+      beatOffset: grid.beatOffset,
+      barOffset: grid.barOffset,
+      beatConfidence: grid.confidence,
       keyscale: meta.keyscale,
       camelot: meta.camelot,
       caption: meta.caption,
@@ -1282,10 +1277,28 @@
 
     const ctx = ensureAudioContext();
     const now = ctx.currentTime;
+    if (outDeck.autoHoldLoop) {
+      releaseDeckLoop(outDeck);
+    }
     const elapsedOut = getDeckElapsed(outDeck);
-    const remainingOut = Math.max(0.5, outDeck.duration - elapsedOut);
+    const remainingOut = Math.max(0.5, getDeckRealRemaining(outDeck));
+
+    if (outDeck.bpm && inDeck.bpm && !inDeck.synced && Math.abs(inDeck.pitchRate - 1.0) < 0.001) {
+      const targetEffBpm = getDeckEffectiveBpm(outDeck) * outDeck.pitchRate;
+      const sync = BeatSync.computeSyncPitch(getDeckEffectiveBpm(inDeck), targetEffBpm);
+      if (sync.inRange) {
+        inDeck.pitchRate = sync.rate;
+        inDeck.synced = true;
+      }
+    }
+    if (inDeck.playheadOffset === 0 && (outDeck.beatConfidence >= 0.15 || inDeck.beatConfidence >= 0.15)) {
+      const aligned = BeatSync.computePhaseAlignedStart(outDeck, inDeck, elapsedOut);
+      inDeck.playheadOffset = aligned.startOffset;
+    }
+
+    const inRemainingReal = BeatSync.computeRealRemaining(inDeck.duration, inDeck.playheadOffset, inDeck.pitchRate);
     const requestedFade = Number(dom.crossfadeSec.value);
-    const fadeSec = Math.max(1.0, Math.min(requestedFade, remainingOut - 0.1, inDeck.duration * 0.45));
+    const fadeSec = Math.max(1.0, Math.min(requestedFade, remainingOut - 0.1, inRemainingReal * 0.45));
     const useBassSwap = dom.bassSwapToggle.checked;
 
     const initialInHp = useBassSwap ? BASS_CUT_HZ : LOW_PASS_OPEN_HZ;
@@ -1886,7 +1899,7 @@
       if (dom.mixCountdown) dom.mixCountdown.textContent = "MANUAL";
       for (const id of ["A", "B"]) {
         const deck = state.decks[id];
-        if (isDeckAudible(deck) && !deck.scratch && deck.duration - getDeckElapsed(deck) <= 0.08) {
+        if (isDeckAudible(deck) && !deck.scratch && getDeckRealRemaining(deck) <= 0.08) {
           const otherId = otherDeckId(id);
           if (state.decks[otherId].buffer) {
             finishCrossfade(id, otherId);
@@ -1900,20 +1913,52 @@
     if (state.activeDeck) {
       const active = state.decks[state.activeDeck];
       const standby = state.decks[otherDeckId(state.activeDeck)];
-      if (active.scratch || !isDeckAudible(active) || active.loopBeats > 0) return;
+      if (active.scratch || !isDeckAudible(active) || (active.loopBeats > 0 && !active.autoHoldLoop)) return;
       const elapsed = getDeckElapsed(active);
-      const remaining = active.duration - elapsed;
+      const realRemaining = getDeckRealRemaining(active);
       const crossfadeSec = Number(dom.crossfadeSec.value);
-      const untilMix = Math.max(0, remaining - crossfadeSec);
+      const barRealSec = (4 * 60) / (getDeckEffectiveBpm(active) * active.pitchRate);
 
-      if (dom.mixCountdown) {
-        dom.mixCountdown.textContent =
-          standby.status === "CUED" ? `NEXT ${formatTime(untilMix)}` : `-${formatTime(Math.max(0, remaining))}`;
+      if (active.autoHoldLoop) {
+        if (dom.mixCountdown) dom.mixCountdown.textContent = "HOLD LOOP";
+        if (standby.status === "CUED") {
+          const heldSec = Math.max(0, now - active.autoHoldSince);
+          if (BeatSync.isNearPhraseBoundary(active, elapsed, 0.45) || heldSec >= barRealSec) {
+            startCrossfade(active.id, standby.id);
+          }
+        } else {
+          dom.mixStatusLabel.textContent = "HOLDING LOOP · WAITING FOR NEXT TRACK…";
+          if (!state.generation.active && !state.generation.graceTimer) {
+            scheduleNextGeneration(standby.id, active, state.runToken, { immediate: true });
+          }
+        }
+        return;
       }
 
-      if (standby.status === "CUED" && remaining <= crossfadeSec) {
-        startCrossfade(active.id, standby.id);
-      } else if (remaining <= 0.05) {
+      const untilMix = Math.max(0, realRemaining - crossfadeSec);
+      if (dom.mixCountdown) {
+        dom.mixCountdown.textContent =
+          standby.status === "CUED" ? `NEXT ${formatTime(untilMix)}` : `-${formatTime(Math.max(0, realRemaining))}`;
+      }
+
+      if (standby.status === "CUED") {
+        const phraseReady =
+          active.beatConfidence >= 0.15 &&
+          realRemaining <= crossfadeSec + barRealSec &&
+          BeatSync.isNearPhraseBoundary(active, elapsed, 0.35);
+        if (realRemaining <= crossfadeSec || phraseReady) {
+          startCrossfade(active.id, standby.id);
+        }
+      } else if (realRemaining <= Math.max(crossfadeSec, 8) && active.duration >= 12) {
+        if (engageAutoHoldLoop(active, elapsed)) {
+          if (dom.mixCountdown) dom.mixCountdown.textContent = "HOLD LOOP";
+          dom.mixStatusLabel.textContent = "HOLDING LOOP · WAITING FOR NEXT TRACK…";
+          if (!state.generation.active && !state.generation.graceTimer) {
+            scheduleNextGeneration(standby.id, active, state.runToken, { immediate: true });
+          }
+          return;
+        }
+      } else if (realRemaining <= 0.05) {
         stopDeckNodes(active);
         active.playheadOffset = 0;
         active.vinylAngle = 0;
@@ -2395,13 +2440,13 @@
   });
 
   function setDeckPitch(deck, rate, synced = false) {
-    const clamped = Math.max(0.92, Math.min(1.08, rate));
+    const clamped = Math.max(BeatSync.SYNC_MIN_RATE, Math.min(BeatSync.SYNC_MAX_RATE, rate));
     if (isDeckAudible(deck) && state.audioCtx) {
       deck.playheadOffset = getDeckElapsed(deck);
       deck.startCtxTime = state.audioCtx.currentTime;
     }
     deck.pitchRate = clamped;
-    deck.synced = synced;
+    deck.synced = Boolean(synced && Math.abs(clamped - rate) <= 0.0025);
     if (deck.source && deck.source.playbackRate && state.audioCtx) {
       if (typeof deck.source.playbackRate.setTargetAtTime === "function") {
         deck.source.playbackRate.setTargetAtTime(clamped, state.audioCtx.currentTime, 0.02);
@@ -2469,6 +2514,42 @@
     scheduleFrame();
   }
 
+  function releaseDeckLoop(deck) {
+    if (isDeckAudible(deck) && state.audioCtx && deck.loopBeats > 0) {
+      deck.playheadOffset = getDeckElapsed(deck);
+      deck.startCtxTime = state.audioCtx.currentTime;
+    }
+    deck.loopBeats = 0;
+    deck.loopStart = 0;
+    deck.loopEnd = 0;
+    deck.autoHoldLoop = false;
+    deck.autoHoldSince = 0;
+    if (deck.source) deck.source.loop = false;
+    deck.waveDirty = true;
+  }
+
+  function engageAutoHoldLoop(deck, elapsed) {
+    const win = BeatSync.computeHoldLoopWindow(deck, elapsed, deck.buffer);
+    if (!win) return false;
+    if (isDeckAudible(deck) && state.audioCtx) {
+      deck.playheadOffset = elapsed;
+      deck.startCtxTime = state.audioCtx.currentTime;
+    }
+    deck.loopBeats = win.beats;
+    deck.loopStart = win.start;
+    deck.loopEnd = win.end;
+    deck.autoHoldLoop = true;
+    deck.autoHoldSince = state.audioCtx ? state.audioCtx.currentTime : 0;
+    if (deck.source) {
+      deck.source.loop = true;
+      deck.source.loopStart = win.start;
+      deck.source.loopEnd = win.end;
+    }
+    deck.waveDirty = true;
+    renderDeckMetadata(deck);
+    return true;
+  }
+
   function toggleDeckSync(deckId) {
     const deck = state.decks[deckId];
     const other = state.decks[otherDeckId(deckId)];
@@ -2477,34 +2558,38 @@
       setDeckPitch(deck, 1.0, false);
       return;
     }
-    const targetBpm = other.bpm * other.pitchRate;
-    let ratio = targetBpm / deck.bpm;
-    if (ratio > 1.5) ratio /= 2;
-    if (ratio < 0.67) ratio *= 2;
-    setDeckPitch(deck, ratio, true);
+    const targetBpm = getDeckEffectiveBpm(other) * other.pitchRate;
+    const sync = BeatSync.computeSyncPitch(getDeckEffectiveBpm(deck), targetBpm);
+    setDeckPitch(deck, sync.requestedRate, sync.inRange);
+    if (!sync.inRange && dom.notice) {
+      const pct = Math.round((sync.rate - 1) * 100);
+      dom.notice.textContent = `Deck ${deckId} BPM is outside ±8% SYNC range (clamped to ${pct > 0 ? "+" : ""}${pct}%).`;
+    }
   }
 
   function toggleDeckLoop(deckId, beats) {
     const deck = state.decks[deckId];
     if (!deck.buffer || !deck.duration) return;
-    if (deck.loopBeats === beats) {
-      deck.loopBeats = 0;
-      deck.loopStart = 0;
-      deck.loopEnd = 0;
-      if (deck.source) deck.source.loop = false;
-      deck.waveDirty = true;
+    if (deck.loopBeats === beats && !deck.autoHoldLoop) {
+      releaseDeckLoop(deck);
       renderDeckMetadata(deck);
       scheduleFrame();
       return;
     }
-    const bpm = deck.bpm || 120;
-    const loopDur = (60 / bpm) * beats;
     const start = getDeckElapsed(deck);
+    if (isDeckAudible(deck) && state.audioCtx) {
+      deck.playheadOffset = start;
+      deck.startCtxTime = state.audioCtx.currentTime;
+    }
+    const bpm = getDeckEffectiveBpm(deck);
+    const loopDur = (60 / bpm) * beats;
     const end = Math.min(deck.duration - 0.05, start + loopDur);
     if (end - start < 0.2) return;
     deck.loopBeats = beats;
     deck.loopStart = start;
     deck.loopEnd = end;
+    deck.autoHoldLoop = false;
+    deck.autoHoldSince = 0;
     if (deck.source) {
       deck.source.loop = true;
       deck.source.loopStart = start;
