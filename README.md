@@ -49,7 +49,7 @@ Your default browser opens automatically to [127.0.0.1:8765](http://127.0.0.1:87
 2. While it plays, steer the set with **Change Vibe** (updates upcoming auto-mix tracks), **Play Next** (cancels/replaces the next track immediately), or **Queue** (adds a one-off request). You can also drag and drop local **MP3/WAV** files into the queue mid-set to mix your own tracks right alongside AI-generated ones.
 3. Grab the crossfader, scratch either vinyl, sweep the **FILTER**, or hit a beat **LOOP** whenever you want to take over. When you're done, the auto-mix keeps going seamlessly.
 
-The planner moves toward the target tempo by up to 4 BPM per generated track and chooses compatible keys on the Camelot wheel. A jump from 122 to 88 BPM takes several tracks. The generated audio can vary from the plan.
+The planner generates the next track directly at your Target BPM with compatible keys on the Camelot wheel, and adapts each crossfade to the tempo gap (beat-synced pitch glide for close/medium shifts, or a high-pass filter sweep for large BPM jumps). The generated audio can vary from the plan.
 
 ## Take the decks
 

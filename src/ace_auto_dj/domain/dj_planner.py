@@ -383,7 +383,7 @@ def plan_next_track(
             f"ACE Music's {MAX_COMBINED_TEXT_CHARS}-character limit"
         )
 
-    next_bpm = step_bpm(current_bpm, vibe.target_bpm)
+    next_bpm = clamp_bpm(vibe.target_bpm)
     duration = clamp_duration(vibe.duration_seconds)
     timesignature = 4 if vibe.timesignature <= 0 else vibe.timesignature
 

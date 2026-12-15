@@ -84,7 +84,8 @@ def test_plan_next_track_always_harmonic_and_clamped(
     next_key = parse_keyscale(plan.keyscale)
     assert is_harmonically_compatible(current_key, next_key)
     assert MIN_DURATION_SECONDS <= plan.duration_seconds <= MAX_DURATION_SECONDS
-    assert abs(plan.bpm - current_bpm) <= MAX_BPM_STEP
+    assert plan.bpm == target_bpm
+    assert MIN_BPM <= plan.bpm <= MAX_BPM
 
 
 @given(progress=st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False))

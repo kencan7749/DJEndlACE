@@ -250,6 +250,68 @@
     };
   }
 
+  function computeAdaptiveBpmTransition(outEffectiveBpm, inBpm, outCurrentRate = 1.0, requestedFadeSec = 10) {
+    const safeOutRate = Math.max(SYNC_MIN_RATE, Math.min(SYNC_MAX_RATE, outCurrentRate || 1.0));
+    if (!outEffectiveBpm || !inBpm || outEffectiveBpm <= 0 || inBpm <= 0) {
+      return {
+        mode: "SYNC",
+        outStartRate: safeOutRate,
+        outEndRate: safeOutRate,
+        inStartRate: 1.0,
+        inEndRate: 1.0,
+        fadeSec: requestedFadeSec,
+        phaseAlign: true,
+        filterSweep: false,
+      };
+    }
+
+    let ratio = outEffectiveBpm / inBpm;
+    if (ratio > 1.5) ratio /= 2;
+    if (ratio < 0.67) ratio *= 2;
+    const gap = Math.abs(ratio - 1.0);
+
+    if (gap <= 0.08 + SYNC_EPSILON) {
+      const inStartRate = Math.max(SYNC_MIN_RATE, Math.min(SYNC_MAX_RATE, ratio));
+      const outEndRate = Math.max(SYNC_MIN_RATE, Math.min(SYNC_MAX_RATE, safeOutRate / ratio));
+      return {
+        mode: "SYNC",
+        outStartRate: safeOutRate,
+        outEndRate,
+        inStartRate,
+        inEndRate: 1.0,
+        fadeSec: requestedFadeSec,
+        phaseAlign: true,
+        filterSweep: false,
+      };
+    }
+
+    if (gap <= 0.16 + SYNC_EPSILON) {
+      const inStartRate = Math.max(SYNC_MIN_RATE, Math.min(SYNC_MAX_RATE, ratio));
+      const outEndRate = Math.max(SYNC_MIN_RATE, Math.min(SYNC_MAX_RATE, safeOutRate / ratio));
+      return {
+        mode: "RAMP",
+        outStartRate: safeOutRate,
+        outEndRate,
+        inStartRate,
+        inEndRate: 1.0,
+        fadeSec: Math.min(requestedFadeSec, 12),
+        phaseAlign: true,
+        filterSweep: false,
+      };
+    }
+
+    return {
+      mode: "FILTER_SWEEP",
+      outStartRate: safeOutRate,
+      outEndRate: safeOutRate,
+      inStartRate: 1.0,
+      inEndRate: 1.0,
+      fadeSec: Math.min(requestedFadeSec, 6.0),
+      phaseAlign: false,
+      filterSweep: true,
+    };
+  }
+
   function computeLivePhaseNudge(outDeck, inDeck, elapsedOut, elapsedIn) {
     const outBpm = outDeck.analyzedBpm || outDeck.bpm || 120;
     const inBpm = inDeck.analyzedBpm || inDeck.bpm || 120;
@@ -422,6 +484,7 @@
     computeSyncPitch,
     analyzeTrackGrid,
     computePhaseAlignedStart,
+    computeAdaptiveBpmTransition,
     computeLivePhaseNudge,
     evaluateSyncState,
     choosePhraseBars,

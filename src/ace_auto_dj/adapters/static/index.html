@@ -195,6 +195,7 @@
           <div class="section-mini-header">
             <span class="deck-a-text">DECK A</span>
             <span id="bass-swap-indicator" class="bass-pill">BASS-SWAP EQ</span>
+            <span id="harmonic-badge" class="harmonic-badge" hidden></span>
             <span class="deck-b-text">DECK B</span>
           </div>
 
@@ -218,7 +219,15 @@
             <div class="control-group compact">
               <div class="control-label-row">
                 <label for="crossfade-sec">AUTO CROSSFADE</label>
-                <span id="crossfade-sec-val" class="mono">10s</span>
+                <div class="mix-length-controls">
+                  <select id="mix-bars" class="mix-bars-select" aria-label="Crossfade phrase length">
+                    <option value="0" selected>Manual (s)</option>
+                    <option value="4">4 Bars</option>
+                    <option value="8">8 Bars</option>
+                    <option value="16">16 Bars</option>
+                  </select>
+                  <span id="crossfade-sec-val" class="mono">10s</span>
+                </div>
               </div>
               <input id="crossfade-sec" type="range" min="4" max="18" step="1" value="10" />
             </div>
@@ -428,6 +437,7 @@
 
   <script src="/static/audio/mixer-curves.js" defer></script>
   <script src="/static/audio/beat-sync.js" defer></script>
+  <script src="/static/audio/track-analysis.js" defer></script>
   <script src="/static/app.js" defer></script>
 </body>
 </html>

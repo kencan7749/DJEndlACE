@@ -3,6 +3,7 @@
 
   const BeatSync = globalThis.DJBeatSync;
   const MixerCurves = globalThis.DJMixerCurves;
+  const TrackAnalysis = globalThis.DJTrackAnalysis;
 
   const LOW_PASS_OPEN_HZ = MixerCurves ? MixerCurves.LOW_PASS_OPEN_HZ : 20;
   const BASS_CUT_HZ = MixerCurves ? MixerCurves.BASS_CUT_HZ : 280;
@@ -16,6 +17,7 @@
     queue: [],
     automatic: null,
     vibeDirty: false,
+    bpmTouched: false,
     running: false,
     available: false,
     localOnly: false,
@@ -30,6 +32,8 @@
     mixFrom: null,
     mixTo: null,
     mixToWasCued: false,
+    mixInStartRate: 1.0,
+    mixInEndRate: 1.0,
     lowKill: { A: false, B: false },
     trackCounter: 0,
     recentVocals: [],
@@ -92,6 +96,9 @@
       beatOffset: 0,
       barOffset: 0,
       beatConfidence: 0,
+      mixInSec: 0,
+      mixOutSec: null,
+      sections: [],
       pitchRate: 1.0,
       filterAmount: 0,
       loopBeats: 0,
@@ -142,6 +149,8 @@
     crossfader: document.getElementById("crossfader"),
     crossfadeSec: document.getElementById("crossfade-sec"),
     crossfadeSecVal: document.getElementById("crossfade-sec-val"),
+    mixBars: document.getElementById("mix-bars"),
+    harmonicBadge: document.getElementById("harmonic-badge"),
     bassSwapToggle: document.getElementById("bass-swap-toggle"),
     bassSwapIndicator: document.getElementById("bass-swap-indicator"),
     btnKillA: document.getElementById("btn-kill-a"),
@@ -275,6 +284,48 @@
 
   function getDeckRealRemaining(deck) {
     return BeatSync.computeRealRemaining(deck.duration, getDeckElapsed(deck), deck.pitchRate);
+  }
+
+  function getRequestedCrossfadeSec(deck) {
+    const rawBars = dom.mixBars ? Number(dom.mixBars.value) : 0;
+    if (rawBars === 4 || rawBars === 8 || rawBars === 16) {
+      const effBpm = deck ? getDeckEffectiveBpm(deck) * (deck.pitchRate || 1.0) : 120;
+      return Math.min(36, (rawBars * 4 * 60) / Math.max(60, effBpm));
+    }
+    return Number(dom.crossfadeSec.value);
+  }
+
+  function updateCrossfadeLabel() {
+    if (!dom.crossfadeSecVal) return;
+    const rawBars = dom.mixBars ? Number(dom.mixBars.value) : 0;
+    const active = state.activeDeck ? state.decks[state.activeDeck] : state.decks.A;
+    if (rawBars === 4 || rawBars === 8 || rawBars === 16) {
+      const sec = Math.round(getRequestedCrossfadeSec(active));
+      dom.crossfadeSecVal.textContent = `${rawBars} bars (${sec}s)`;
+    } else {
+      dom.crossfadeSecVal.textContent = `${dom.crossfadeSec.value}s`;
+    }
+  }
+
+  function updateHarmonicBadge() {
+    if (!dom.harmonicBadge || !TrackAnalysis) return;
+    const match = TrackAnalysis.evaluateHarmonicMatch(state.decks.A.camelot, state.decks.B.camelot);
+    if (match.status === "NONE") {
+      dom.harmonicBadge.hidden = true;
+      dom.harmonicBadge.textContent = "";
+      dom.harmonicBadge.className = "harmonic-badge";
+      return;
+    }
+    dom.harmonicBadge.hidden = false;
+    dom.harmonicBadge.textContent = match.label;
+    dom.harmonicBadge.title = match.detail;
+    const cls =
+      match.status === "HARMONIC"
+        ? "harmonic-ok"
+        : match.status === "BOOST"
+          ? "harmonic-boost"
+          : "harmonic-clash";
+    dom.harmonicBadge.className = `harmonic-badge ${cls}`;
   }
 
   function isDeckAudible(deck) {
@@ -1119,6 +1170,12 @@
     const grid = BeatSync.analyzeTrackGrid(decoded, meta.bpm || 0);
     const analyzedBpm = grid.confidence >= 0.2 ? grid.bpm : null;
     const resolvedDeckBpm = meta.bpm || (analyzedBpm ? Math.round(analyzedBpm) : null);
+    const structure = TrackAnalysis
+      ? TrackAnalysis.analyzeTrackStructure(decoded, grid)
+      : { mixInSec: 0, mixOutSec: null, sections: [] };
+    const detectedKey = !meta.keyscale && TrackAnalysis ? TrackAnalysis.analyzeTrackKey(decoded) : null;
+    const resolvedKey = meta.keyscale || (detectedKey ? detectedKey.keyscale : null);
+    const resolvedCamelot = meta.camelot || (detectedKey ? detectedKey.camelot : null);
     stopDeckNodes(deck);
     Object.assign(deck, createEmptyDeck(resolvedDeckId), {
       sessionId: meta.sessionId,
@@ -1130,8 +1187,11 @@
       beatOffset: grid.beatOffset,
       barOffset: grid.barOffset,
       beatConfidence: grid.confidence,
-      keyscale: meta.keyscale,
-      camelot: meta.camelot,
+      mixInSec: structure.mixInSec || 0,
+      mixOutSec: structure.mixOutSec ?? null,
+      sections: structure.sections || [],
+      keyscale: resolvedKey,
+      camelot: resolvedCamelot,
       caption: meta.caption,
       prompt: meta.prompt,
       hasVocals: Boolean(meta.hasVocals),
@@ -1152,6 +1212,8 @@
     setDeckStatus(deck, "CUED");
     renderDeckMetadata(deck);
     renderDeckMetadata(state.decks[otherDeckId(resolvedDeckId)]);
+    updateHarmonicBadge();
+    updateCrossfadeLabel();
     scheduleFrame();
 
     if (!state.activeDeck) {
@@ -1318,27 +1380,73 @@
       BeatSync.computeRealRemaining(outDeck.duration, elapsedOutAtStart, outDeck.pitchRate)
     );
 
-    if (outDeck.bpm && inDeck.bpm && !inDeck.synced && Math.abs(inDeck.pitchRate - 1.0) < 0.001) {
-      const targetEffBpm = getDeckEffectiveBpm(outDeck) * outDeck.pitchRate;
-      const sync = BeatSync.computeSyncPitch(getDeckEffectiveBpm(inDeck), targetEffBpm);
-      if (sync.inRange) {
-        inDeck.pitchRate = sync.rate;
-        inDeck.synced = true;
+    const outEffBpm = getDeckEffectiveBpm(outDeck) * outDeck.pitchRate;
+    const inBpm = getDeckEffectiveBpm(inDeck);
+    const requestedFade = getRequestedCrossfadeSec(outDeck);
+    const transition =
+      outDeck.bpm && inDeck.bpm && !inDeck.synced && Math.abs(inDeck.pitchRate - 1.0) < 0.001
+        ? BeatSync.computeAdaptiveBpmTransition(outEffBpm, inBpm, outDeck.pitchRate, requestedFade)
+        : {
+            mode: "SYNC",
+            outStartRate: outDeck.pitchRate,
+            outEndRate: outDeck.pitchRate,
+            inStartRate: inDeck.pitchRate,
+            inEndRate: inDeck.pitchRate,
+            fadeSec: requestedFade,
+            phaseAlign: true,
+            filterSweep: false,
+          };
+
+    inDeck.pitchRate = transition.inStartRate;
+    inDeck.synced = transition.mode === "SYNC" && Boolean(outDeck.bpm && inDeck.bpm);
+
+    if (inDeck.playheadOffset === 0) {
+      if (inDeck.mixInSec > 0 && inDeck.mixInSec < inDeck.duration * 0.25) {
+        inDeck.playheadOffset = inDeck.mixInSec;
+      }
+      if (transition.phaseAlign && (outDeck.beatConfidence >= 0.15 || inDeck.beatConfidence >= 0.15)) {
+        const aligned = BeatSync.computePhaseAlignedStart(outDeck, inDeck, elapsedOutAtStart);
+        inDeck.playheadOffset = aligned.startOffset;
       }
     }
-    if (inDeck.playheadOffset === 0 && (outDeck.beatConfidence >= 0.15 || inDeck.beatConfidence >= 0.15)) {
-      const aligned = BeatSync.computePhaseAlignedStart(outDeck, inDeck, elapsedOutAtStart);
-      inDeck.playheadOffset = aligned.startOffset;
-    }
 
-    const inRemainingReal = BeatSync.computeRealRemaining(inDeck.duration, inDeck.playheadOffset, inDeck.pitchRate);
-    const requestedFade = Number(dom.crossfadeSec.value);
-    const fadeSec = Math.max(1.0, Math.min(requestedFade, remainingOut - 0.1, inRemainingReal * 0.45));
+    const inAvgRate = 0.5 * (transition.inStartRate + transition.inEndRate);
+    const inRemainingReal = BeatSync.computeRealRemaining(inDeck.duration, inDeck.playheadOffset, inAvgRate);
+    const fadeSec = Math.max(1.0, Math.min(transition.fadeSec, remainingOut - 0.1, inRemainingReal * 0.45));
     const useBassSwap = dom.bassSwapToggle.checked;
 
     const initialInHp = useBassSwap ? BASS_CUT_HZ : LOW_PASS_OPEN_HZ;
     const inSource = createPlaybackNodes(inDeck, 0.0, initialInHp);
     inDeck.startCtxTime = startAt;
+    if (inSource.playbackRate && Math.abs(transition.inEndRate - transition.inStartRate) > 0.001) {
+      if (typeof inSource.playbackRate.setValueAtTime === "function") {
+        inSource.playbackRate.setValueAtTime(transition.inStartRate, startAt);
+      }
+      if (typeof inSource.playbackRate.linearRampToValueAtTime === "function") {
+        inSource.playbackRate.linearRampToValueAtTime(transition.inEndRate, startAt + fadeSec);
+      }
+    }
+    if (
+      outDeck.source &&
+      outDeck.source.playbackRate &&
+      Math.abs(transition.outEndRate - transition.outStartRate) > 0.001
+    ) {
+      if (typeof outDeck.source.playbackRate.setValueAtTime === "function") {
+        outDeck.source.playbackRate.setValueAtTime(transition.outStartRate, startAt);
+      }
+      if (typeof outDeck.source.playbackRate.linearRampToValueAtTime === "function") {
+        outDeck.source.playbackRate.linearRampToValueAtTime(transition.outEndRate, startAt + fadeSec);
+      }
+    }
+    if (transition.filterSweep && outDeck.fxFilter) {
+      outDeck.fxFilter.type = "highpass";
+      outDeck.fxFilter.Q.value = 2.2;
+      outDeck.fxFilter.frequency.cancelScheduledValues(startAt);
+      outDeck.fxFilter.frequency.setValueAtTime(120, startAt);
+      if (typeof outDeck.fxFilter.frequency.linearRampToValueAtTime === "function") {
+        outDeck.fxFilter.frequency.linearRampToValueAtTime(4200, startAt + fadeSec);
+      }
+    }
     inSource.start(startAt, inDeck.playheadOffset);
 
     const { outCurve, inCurve } = buildEqualPowerCurves(CURVE_SAMPLES);
@@ -1366,13 +1474,22 @@
     state.mixDuration = fadeSec;
     state.mixFrom = fromId;
     state.mixTo = toId;
+    state.mixInStartRate = transition.inStartRate;
+    state.mixInEndRate = transition.inEndRate;
     state.trackCounter += 1;
 
     setDeckStatus(outDeck, "MIXING_OUT");
     setDeckStatus(inDeck, "MIXING_IN");
     addHistoryEntry(inDeck);
-    const phraseTag = options.phraseBars && options.phraseBars >= 8 ? ` · ${options.phraseBars}-bar` : "";
-    dom.mixStatusLabel.textContent = `MIXING ${fromId} → ${toId} (${Math.round(fadeSec)}s${phraseTag})`;
+    const modeTag =
+      transition.mode === "RAMP"
+        ? " · TEMPO RAMP"
+        : transition.mode === "FILTER_SWEEP"
+          ? " · FILTER SWEEP"
+          : options.phraseBars && options.phraseBars >= 8
+            ? ` · ${options.phraseBars}-bar`
+            : "";
+    dom.mixStatusLabel.textContent = `MIXING ${fromId} → ${toId} (${Math.round(fadeSec)}s${modeTag})`;
     scheduleFrame();
   }
 
@@ -1381,14 +1498,37 @@
     const toId = explicitTo || state.mixTo;
     const token = state.runToken;
     const cancelledCue = Boolean(options.cancelledCue);
+    const rampStart = state.mixInStartRate;
+    const rampEnd = state.mixInEndRate;
+    const mixStart = state.mixStartCtxTime;
+    const mixDur = state.mixDuration;
     state.mixing = false;
     state.manualBlend = false;
     state.mixFrom = null;
     state.mixTo = null;
     state.mixToWasCued = false;
+    state.mixInStartRate = 1.0;
+    state.mixInEndRate = 1.0;
 
     const outDeck = state.decks[fromId];
     const inDeck = state.decks[toId];
+    if (
+      state.audioCtx &&
+      isDeckAudible(inDeck) &&
+      Math.abs(rampEnd - rampStart) > 0.001 &&
+      !cancelledCue
+    ) {
+      const now = state.audioCtx.currentTime;
+      const elapsedMix = Math.max(0, Math.min(mixDur, now - mixStart));
+      const avgRate = 0.5 * (rampStart + rampEnd);
+      inDeck.playheadOffset = Math.min(
+        inDeck.duration,
+        inDeck.playheadOffset + elapsedMix * avgRate + Math.max(0, now - (mixStart + mixDur)) * rampEnd
+      );
+      inDeck.startCtxTime = now;
+      inDeck.pitchRate = rampEnd;
+      inDeck.synced = false;
+    }
     stopDeckNodes(outDeck);
     outDeck.playheadOffset = 0;
     outDeck.vinylAngle = 0;
@@ -1756,11 +1896,25 @@
       return;
     }
 
-    const fadeSec = Number(dom.crossfadeSec.value);
-    const fadeRatio = Math.min(0.45, fadeSec / deck.duration);
-    const fadeStartX = width * (1 - fadeRatio);
+    const fadeSec = getRequestedCrossfadeSec(deck);
+    const outroStartSec =
+      deck.mixOutSec && deck.mixOutSec > 0 && deck.mixOutSec < deck.duration
+        ? deck.mixOutSec
+        : deck.duration * (1 - Math.min(0.45, fadeSec / deck.duration));
+    const fadeStartX = width * Math.max(0.5, Math.min(0.98, outroStartSec / deck.duration));
     ctx.fillStyle = "rgba(255, 129, 75, 0.12)";
     ctx.fillRect(fadeStartX, 0, width - fadeStartX, height);
+
+    if (deck.mixInSec > 0.5 && deck.mixInSec < deck.duration) {
+      const inX = (deck.mixInSec / deck.duration) * width;
+      ctx.fillStyle = "rgba(151, 221, 164, 0.75)";
+      ctx.fillRect(inX - 1, 0, 2, height);
+    }
+    if (deck.mixOutSec && deck.mixOutSec > 0 && deck.mixOutSec < deck.duration) {
+      const outX = (deck.mixOutSec / deck.duration) * width;
+      ctx.fillStyle = "rgba(255, 129, 75, 0.75)";
+      ctx.fillRect(outX - 1, 0, 2, height);
+    }
 
     if (deck.loopBeats > 0 && deck.loopEnd > deck.loopStart) {
       const lx = (deck.loopStart / deck.duration) * width;
@@ -1954,7 +2108,7 @@
       if (active.scratch || !isDeckAudible(active) || (active.loopBeats > 0 && !active.autoHoldLoop)) return;
       const elapsed = getDeckElapsed(active);
       const realRemaining = getDeckRealRemaining(active);
-      const crossfadeSec = Number(dom.crossfadeSec.value);
+      const crossfadeSec = getRequestedCrossfadeSec(active);
       const barRealSec = (4 * 60) / (getDeckEffectiveBpm(active) * active.pitchRate);
 
       if (active.autoHoldLoop) {
@@ -1982,12 +2136,23 @@
       }
 
       if (standby.status === "CUED") {
-        const plan = BeatSync.computeScheduledCrossfade(active, elapsed, crossfadeSec, 0.35);
-        if (plan.shouldTrigger) {
+        const outDelay =
+          active.mixOutSec && active.mixOutSec > elapsed
+            ? (active.mixOutSec - elapsed) / Math.max(0.5, active.pitchRate)
+            : null;
+        if (outDelay !== null && outDelay <= 0.35 && realRemaining - outDelay >= Math.min(crossfadeSec, 4)) {
           startCrossfade(active.id, standby.id, {
-            scheduledAt: now + plan.delayRealSec,
-            phraseBars: plan.phraseBars,
+            scheduledAt: now + outDelay,
+            phraseBars: 16,
           });
+        } else {
+          const plan = BeatSync.computeScheduledCrossfade(active, elapsed, crossfadeSec, 0.35);
+          if (plan.shouldTrigger) {
+            startCrossfade(active.id, standby.id, {
+              scheduledAt: now + plan.delayRealSec,
+              phraseBars: plan.phraseBars,
+            });
+          }
         }
       } else if (realRemaining <= Math.max(crossfadeSec, 8) && active.duration >= 12) {
         if (engageAutoHoldLoop(active, elapsed)) {
@@ -2151,6 +2316,7 @@
     state.preset = preset;
     if (!fromMenu) dom.moreGenres.value = "";
     state.preferredKeyscale = state.preset?.default_keyscale || "A minor";
+    state.bpmTouched = false;
     dom.targetBpm.value = String(state.preset?.default_bpm ?? 122);
     dom.targetBpmVal.textContent = `${dom.targetBpm.value} BPM`;
     for (const btn of dom.presetGrid.querySelectorAll(".preset-btn")) {
@@ -2277,13 +2443,24 @@
   });
 
   dom.crossfadeSec.addEventListener("input", () => {
-    dom.crossfadeSecVal.textContent = `${dom.crossfadeSec.value}s`;
+    if (dom.mixBars) dom.mixBars.value = "0";
+    updateCrossfadeLabel();
     state.decks.A.waveDirty = true;
     state.decks.B.waveDirty = true;
     scheduleFrame();
   });
 
+  if (dom.mixBars) {
+    dom.mixBars.addEventListener("change", () => {
+      updateCrossfadeLabel();
+      state.decks.A.waveDirty = true;
+      state.decks.B.waveDirty = true;
+      scheduleFrame();
+    });
+  }
+
   dom.targetBpm.addEventListener("input", () => {
+    state.bpmTouched = true;
     dom.targetBpmVal.textContent = `${dom.targetBpm.value} BPM`;
     markVibeDirty(true);
     updateNextPreview();
@@ -2447,10 +2624,31 @@
     }
   });
 
+  function pickVariedVibeBpm(baseBpm, currentBpm) {
+    const center = Number.isFinite(baseBpm) && baseBpm >= 60 ? baseBpm : 122;
+    const minBpm = Math.max(60, Math.round(center - 6));
+    const maxBpm = Math.min(200, Math.round(center + 6));
+    const candidates = [];
+    for (let bpm = minBpm; bpm <= maxBpm; bpm++) {
+      if (Math.abs(bpm - currentBpm) >= 2) candidates.push(bpm);
+    }
+    if (!candidates.length) return Math.max(60, Math.min(200, Math.round(center)));
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+
   dom.steer.addEventListener("click", () => {
+    if (!state.bpmTouched) {
+      const baseBpm = state.preset?.default_bpm ?? Number(dom.targetBpm.value) ?? 122;
+      const currentBpm = Number(dom.targetBpm.value) || baseBpm;
+      const varied = pickVariedVibeBpm(baseBpm, currentBpm);
+      dom.targetBpm.value = String(varied);
+      dom.targetBpmVal.textContent = `${varied} BPM`;
+    }
     state.automatic = readRequest({ includePromptAndLyrics: false });
+    state.bpmTouched = false;
     markVibeDirty(false);
-    dom.notice.textContent = "Vibe updated for upcoming auto-mix tracks (Prompt & Lyrics ignored).";
+    updateNextPreview();
+    dom.notice.textContent = `Vibe updated · ${state.automatic.target_bpm} BPM for upcoming auto-mix tracks (Prompt & Lyrics ignored).`;
   });
 
   dom.replace.addEventListener("click", () => {

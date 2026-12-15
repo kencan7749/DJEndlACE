@@ -11,11 +11,16 @@ const beatSyncScript = fs.readFileSync(
   path.join(__dirname, "../../src/ace_auto_dj/adapters/static/audio/beat-sync.js"),
   "utf8"
 );
-const script = `${mixerCurvesScript}\n${beatSyncScript}\n${fs.readFileSync(
+const trackAnalysisScript = fs.readFileSync(
+  path.join(__dirname, "../../src/ace_auto_dj/adapters/static/audio/track-analysis.js"),
+  "utf8"
+);
+const script = `${mixerCurvesScript}\n${beatSyncScript}\n${trackAnalysisScript}\n${fs.readFileSync(
   path.join(__dirname, "../../src/ace_auto_dj/adapters/static/app.js"),
   "utf8"
 )}`;
 const BeatSync = require("../../src/ace_auto_dj/adapters/static/audio/beat-sync.js");
+const TrackAnalysis = require("../../src/ace_auto_dj/adapters/static/audio/track-analysis.js");
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function mixer(ready, fail, presets = [], options = {}) {
@@ -978,4 +983,135 @@ test("BeatSync phrase scheduling picks 8/16/32 bars and pre-schedules exact Web 
   const dB = { buffer: {}, bpm: 120, analyzedBpm: 120, barOffset: 0, pitchRate: 1.0, synced: true };
   assert.equal(BeatSync.evaluateSyncState(dB, dA, 10.25, 10.0), "TEMPO");
   assert.equal(BeatSync.evaluateSyncState(dB, dA, 10.01, 10.0), "LOCKED");
+});
+
+test("TrackAnalysis detects musical key, Camelot code, and harmonic compatibility", () => {
+  // Synthesize a clean A minor triad (A3=220Hz, C4=261.63Hz, E4=329.63Hz) + A2 bass (110Hz)
+  const sampleRate = 16000;
+  const duration = 6;
+  const samples = new Float32Array(sampleRate * duration);
+  const freqs = [110, 220, 261.63, 329.63, 440];
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / sampleRate;
+    let s = 0;
+    for (const f of freqs) s += Math.sin(2 * Math.PI * f * t);
+    samples[i] = s / freqs.length;
+  }
+  const keyResult = TrackAnalysis.analyzeTrackKey({
+    duration,
+    sampleRate,
+    length: samples.length,
+    numberOfChannels: 1,
+    getChannelData: () => samples,
+  });
+  assert.ok(keyResult, "expected key detection result");
+  assert.equal(keyResult.keyscale, "A minor");
+  assert.equal(keyResult.camelot, "8A");
+
+  assert.equal(TrackAnalysis.evaluateHarmonicMatch("8A", "8A").status, "HARMONIC");
+  assert.equal(TrackAnalysis.evaluateHarmonicMatch("8A", "9A").status, "HARMONIC");
+  assert.equal(TrackAnalysis.evaluateHarmonicMatch("8A", "8B").status, "HARMONIC");
+  assert.equal(TrackAnalysis.evaluateHarmonicMatch("8A", "10A").status, "BOOST");
+  assert.equal(TrackAnalysis.evaluateHarmonicMatch("8A", "3A").status, "BOOST");
+  assert.equal(TrackAnalysis.evaluateHarmonicMatch("8A", "2A").status, "CLASH");
+});
+
+test("TrackAnalysis detects Mix-In (post-silence) and Mix-Out (16-bar outro drop)", () => {
+  // 120 BPM => 1 bar = 2s; 40 bars = 80s
+  // Bars 0..3 (0..8s): silent intro; Bars 4..31 (8..64s): full energy; Bars 32..39 (64..80s): quiet outro
+  const sampleRate = 8000;
+  const duration = 80;
+  const samples = new Float32Array(sampleRate * duration);
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / sampleRate;
+    if (t < 8) continue;
+    const amp = t < 64 ? 0.8 : 0.22;
+    samples[i] = amp * Math.sin(2 * Math.PI * 120 * t);
+  }
+  const structure = TrackAnalysis.analyzeTrackStructure(
+    { duration, sampleRate, length: samples.length, numberOfChannels: 1, getChannelData: () => samples },
+    { bpm: 120, barOffset: 0 }
+  );
+  assert.ok(structure.mixInSec >= 6 && structure.mixInSec <= 10, `expected mixIn ~8s, got ${structure.mixInSec}`);
+  assert.ok(structure.mixOutSec >= 60 && structure.mixOutSec <= 68, `expected mixOut ~64s, got ${structure.mixOutSec}`);
+});
+
+test("bar-synced crossfade selector computes BPM-linked fade duration and updates harmonic badge", async () => {
+  const { get, start, runScheduler, runTimers } = mixer(true, false, [], { duration: 90 });
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("deck-B-state").textContent, "CUED");
+
+  // Both generated decks have Camelot keys => harmonic badge is visible
+  assert.equal(get("harmonic-badge").hidden, false);
+  assert.match(get("harmonic-badge").textContent, /HARMONIC/);
+
+  // Switch crossfade to 8 Bars (mock default BPM is 90 => 8 bars = 21.33s => 21s)
+  get("mix-bars").value = "8";
+  get("mix-bars").change();
+  assert.equal(get("crossfade-sec-val").textContent, "8 bars (21s)");
+
+  // At t=70s (20s remaining <= 21.33s 8-bar crossfade), auto-crossfade triggers!
+  runScheduler(70);
+  assert.equal(get("deck-A-state").textContent, "MIXING OUT");
+  assert.equal(get("deck-B-state").textContent, "MIXING IN");
+});
+
+test("BeatSync.computeAdaptiveBpmTransition selects SYNC, RAMP, and FILTER_SWEEP tiers", () => {
+  // Tier 1: <= 8% (122 -> 128 BPM) => SYNC with smooth glide to 1.0
+  const tSync = BeatSync.computeAdaptiveBpmTransition(122, 128, 1.0, 10);
+  assert.equal(tSync.mode, "SYNC");
+  assert.equal(tSync.phaseAlign, true);
+  assert.equal(tSync.filterSweep, false);
+  assert.ok(tSync.inStartRate < 1.0 && tSync.inEndRate === 1.0);
+  assert.ok(tSync.outEndRate > 1.0);
+
+  // Tier 2: 8-16% (122 -> 138 BPM, ~11.6% gap) => double-deck RAMP
+  const tRamp = BeatSync.computeAdaptiveBpmTransition(122, 138, 1.0, 10);
+  assert.equal(tRamp.mode, "RAMP");
+  assert.equal(tRamp.phaseAlign, true);
+  assert.equal(tRamp.filterSweep, false);
+  assert.equal(tRamp.inStartRate, 0.92);
+  assert.equal(tRamp.inEndRate, 1.0);
+  assert.equal(tRamp.outEndRate, 1.08);
+
+  // Tier 3: > 16% (122 -> 92 BPM) => FILTER_SWEEP with tightened <= 6s fade
+  const tSweep = BeatSync.computeAdaptiveBpmTransition(122, 92, 1.0, 10);
+  assert.equal(tSweep.mode, "FILTER_SWEEP");
+  assert.equal(tSweep.phaseAlign, false);
+  assert.equal(tSweep.filterSweep, true);
+  assert.equal(tSweep.fadeSec, 6);
+  assert.equal(tSweep.inStartRate, 1.0);
+
+  // Double-time (80 -> 160 BPM) maps cleanly to SYNC
+  const tHalf = BeatSync.computeAdaptiveBpmTransition(80, 160, 1.0, 10);
+  assert.equal(tHalf.mode, "SYNC");
+  assert.equal(tHalf.inStartRate, 1.0);
+});
+
+test("Change Vibe varies BPM organically unless the user manually set Target BPM", async () => {
+  const { get } = mixer(true, false, [
+    { id: "deep-house", name: "Deep House", caption: "Deep house", default_bpm: 122, default_keyscale: "A minor", vibe_tags: [] },
+  ]);
+  await flush();
+  get("preset-grid").children[0].click();
+  assert.equal(get("target-bpm").value, "122");
+
+  // Click Change Vibe without manually touching BPM => varies within 122 +- 6 (and != 122)
+  get("steer").click();
+  const varied = Number(get("target-bpm").value);
+  assert.ok(varied >= 116 && varied <= 128, `expected varied BPM in [116, 128], got ${varied}`);
+  assert.notEqual(varied, 122);
+  assert.match(get("notice").textContent, new RegExp(`${varied} BPM`));
+
+  // Manually set Target BPM to 140 => Change Vibe honors exact 140 BPM
+  get("target-bpm").value = "140";
+  get("target-bpm").input();
+  get("steer").click();
+  assert.equal(get("target-bpm").value, "140");
+  assert.match(get("notice").textContent, /140 BPM/);
 });

@@ -41,6 +41,12 @@ button:hover:enabled, #drop:hover, #drop:focus-within, fieldset label:hover { bo
 .btn-mini.sync-locked { border-color: #97dda4; color: #97dda4; background: rgba(151, 221, 164, 0.14); }
 .btn-mini.sync-tempo { border-color: var(--warn); color: var(--warn); background: rgba(225, 216, 151, 0.14); }
 .btn-mini.sync-drift { border-color: var(--signal); color: var(--signal); background: rgba(255, 129, 75, 0.16); }
+.harmonic-badge { font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 3px; border: 1px solid var(--line); letter-spacing: .04em; }
+.harmonic-badge.harmonic-ok { color: #97dda4; border-color: rgba(151, 221, 164, 0.5); background: rgba(151, 221, 164, 0.12); }
+.harmonic-badge.harmonic-boost { color: var(--warn); border-color: rgba(225, 216, 151, 0.5); background: rgba(225, 216, 151, 0.12); }
+.harmonic-badge.harmonic-clash { color: var(--signal); border-color: rgba(255, 129, 75, 0.55); background: rgba(255, 129, 75, 0.14); }
+.mix-length-controls { display: flex; align-items: center; gap: 6px; }
+.mix-bars-select { font-size: 11px; padding: 1px 4px; min-height: 22px; }
 .status-cluster { gap: 14px; }
 .mini-slider input { width: 88px; }
 input { accent-color: var(--signal); }

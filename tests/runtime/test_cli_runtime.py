@@ -13,8 +13,7 @@ from ace_auto_dj.adapters.config import ServerConfig
 from ace_auto_dj.adapters.web_server import create_server
 
 MIN_PRESET_COUNT = 6
-EXPECTED_STEPPED_BPM_MIN = 124
-EXPECTED_STEPPED_BPM_MAX = 126
+EXPECTED_TARGET_BPM = 128
 
 
 class _FakeAceHandler(BaseHTTPRequestHandler):
@@ -152,7 +151,7 @@ def test_web_server_serves_ui_planner_and_ace_proxy() -> None:
         assert plan["keyscale"] == "E minor"
         bpm_val = plan["bpm"]
         assert isinstance(bpm_val, int)
-        assert EXPECTED_STEPPED_BPM_MIN <= bpm_val <= EXPECTED_STEPPED_BPM_MAX
+        assert bpm_val == EXPECTED_TARGET_BPM
 
         assert _get_json(f"{base}/api/info")["readiness"] == "ready"
 

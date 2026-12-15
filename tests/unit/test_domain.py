@@ -97,9 +97,10 @@ def test_step_bpm_ramps_smoothly() -> None:
 
 def test_plan_next_track_produces_harmonic_step() -> None:
     """Planned follow-up track stays harmonically compatible with current key."""
+    expected_target_bpm = 132
     vibe = VibeState(
         caption="Warm deep house instrumental",
-        target_bpm=132,
+        target_bpm=expected_target_bpm,
         duration_seconds=EXPECTED_DURATION_SEC,
     )
     plan = plan_next_track(
@@ -108,7 +109,7 @@ def test_plan_next_track_produces_harmonic_step() -> None:
         vibe=vibe,
         track_index=1,
     )
-    assert plan.bpm in range(124, 127)
+    assert plan.bpm == expected_target_bpm
     assert is_harmonically_compatible(parse_keyscale("A minor"), parse_keyscale(plan.keyscale))
     assert plan.duration_seconds == EXPECTED_DURATION_SEC
     assert plan.timesignature == EXPECTED_TIMESIG
