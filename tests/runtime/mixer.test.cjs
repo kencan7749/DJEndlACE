@@ -15,12 +15,17 @@ const trackAnalysisScript = fs.readFileSync(
   path.join(__dirname, "../../src/ace_auto_dj/adapters/static/audio/track-analysis.js"),
   "utf8"
 );
-const script = `${mixerCurvesScript}\n${beatSyncScript}\n${trackAnalysisScript}\n${fs.readFileSync(
+const scratchEngineScript = fs.readFileSync(
+  path.join(__dirname, "../../src/ace_auto_dj/adapters/static/audio/scratch-engine.js"),
+  "utf8"
+);
+const script = `${mixerCurvesScript}\n${beatSyncScript}\n${trackAnalysisScript}\n${scratchEngineScript}\n${fs.readFileSync(
   path.join(__dirname, "../../src/ace_auto_dj/adapters/static/app.js"),
   "utf8"
 )}`;
 const BeatSync = require("../../src/ace_auto_dj/adapters/static/audio/beat-sync.js");
 const TrackAnalysis = require("../../src/ace_auto_dj/adapters/static/audio/track-analysis.js");
+const ScratchEngine = require("../../src/ace_auto_dj/adapters/static/audio/scratch-engine.js");
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function mixer(ready, fail, presets = [], options = {}) {
@@ -1114,4 +1119,194 @@ test("Change Vibe varies BPM organically unless the user manually set Target BPM
   get("steer").click();
   assert.equal(get("target-bpm").value, "140");
   assert.match(get("notice").textContent, /140 BPM/);
+});
+
+test("ScratchPlatterProcessor real AudioWorklet output: 60Hz/120Hz pitch stability, zero dropouts, reversal continuity, and stop decay", () => {
+  const workletSrc = fs.readFileSync(
+    path.join(__dirname, "../../src/ace_auto_dj/adapters/static/audio/scratch-worklet.js"),
+    "utf8"
+  );
+  const SR = 48000;
+  let ProcessorClass = null;
+  class AudioWorkletProcessor {
+    constructor() {
+      this.port = { onmessage: null };
+    }
+  }
+  vm.runInNewContext(workletSrc, {
+    AudioWorkletProcessor,
+    sampleRate: SR,
+    registerProcessor(_name, cls) {
+      ProcessorClass = cls;
+    },
+  });
+  assert.ok(ProcessorClass, "ScratchPlatterProcessor should register");
+
+  // 6-second pure 440Hz sine wave at 48kHz
+  const BASE_HZ = 440;
+  const bufLen = SR * 6;
+  const sine = new Float32Array(bufLen);
+  for (let i = 0; i < bufLen; i++) {
+    sine[i] = Math.sin((2 * Math.PI * BASE_HZ * i) / SR);
+  }
+
+  function createLoadedProcessor(startSec = 2.0) {
+    const proc = new ProcessorClass();
+    proc.port.onmessage({
+      data: { type: "load", left: sine, right: sine, startSample: Math.floor(startSec * SR), keepVelocity: false },
+    });
+    return proc;
+  }
+
+  function measureUpwardZeroCrossingHz(samples, startIdx, endIdx) {
+    const crossings = [];
+    for (let i = startIdx + 1; i < endIdx; i++) {
+      if (samples[i - 1] <= 0 && samples[i] > 0) {
+        const frac = -samples[i - 1] / (samples[i] - samples[i - 1]);
+        crossings.push(i - 1 + frac);
+      }
+    }
+    if (crossings.length < 3) return { meanHz: 0, maxJitterPct: 100 };
+    const periods = [];
+    for (let i = 1; i < crossings.length; i++) {
+      periods.push(crossings[i] - crossings[i - 1]);
+    }
+    const meanPeriod = periods.reduce((a, b) => a + b, 0) / periods.length;
+    const maxDev = Math.max(...periods.map(p => Math.abs(p - meanPeriod)));
+    return {
+      meanHz: SR / meanPeriod,
+      maxJitterPct: (maxDev / meanPeriod) * 100,
+    };
+  }
+
+  function simulateConstantSpeed(inputHz, targetRate, durationSec = 0.5) {
+    const proc = createLoadedProcessor(2.0);
+    const totalSamples = Math.floor(durationSec * SR);
+    const out = new Float32Array(totalSamples);
+    const blockL = new Float32Array(128);
+    const blockR = new Float32Array(128);
+    const eventStepSamples = SR / inputHz;
+    let nextEventSample = 0;
+    let trackPosSamples = 2.0 * SR;
+    const dtSec = 1 / inputHz;
+    const deltaAngle = (targetRate * dtSec / 1.8) * Math.PI * 2;
+    let minSteadyBlockRms = Infinity;
+
+    for (let s = 0; s < totalSamples; s += 128) {
+      while (nextEventSample <= s) {
+        trackPosSamples += targetRate * eventStepSamples;
+        const vel = ScratchEngine.estimateAngularVelocity(deltaAngle, dtSec, 1.8);
+        proc.port.onmessage({
+          data: { type: "input", velocity: vel, targetSample: trackPosSamples, dtSec },
+        });
+        nextEventSample += eventStepSamples;
+      }
+      proc.process([], [[blockL, blockR]]);
+      const copyLen = Math.min(128, totalSamples - s);
+      out.set(blockL.subarray(0, copyLen), s);
+      if (s >= SR * 0.12 && copyLen === 128) {
+        let sumSq = 0;
+        for (let i = 0; i < 128; i++) sumSq += blockL[i] * blockL[i];
+        const rms = Math.sqrt(sumSq / 128);
+        if (rms < minSteadyBlockRms) minSteadyBlockRms = rms;
+      }
+    }
+
+    const pitch = measureUpwardZeroCrossingHz(out, Math.floor(SR * 0.12), totalSamples - 128);
+    return { pitch, minSteadyBlockRms };
+  }
+
+  // 1. Verify 60Hz & 120Hz constant-speed pitch stability & zero silence dropouts
+  for (const inputHz of [60, 120]) {
+    for (const rate of [0.5, 1.0, 2.0, -1.0]) {
+      const { pitch, minSteadyBlockRms } = simulateConstantSpeed(inputHz, rate, 0.5);
+      const expectedHz = BASE_HZ * Math.abs(rate);
+      const errPct = (Math.abs(pitch.meanHz - expectedHz) / expectedHz) * 100;
+      assert.ok(
+        errPct < 2.0,
+        `${inputHz}Hz @ ${rate}x: expected ~${expectedHz}Hz, got ${pitch.meanHz.toFixed(1)}Hz (${errPct.toFixed(2)}% err)`
+      );
+      assert.ok(
+        pitch.maxJitterPct < 3.0,
+        `${inputHz}Hz @ ${rate}x: pitch jitter too high (${pitch.maxJitterPct.toFixed(2)}%)`
+      );
+      assert.ok(
+        minSteadyBlockRms > 0.55,
+        `${inputHz}Hz @ ${rate}x: silence dropout detected (minBlockRms=${minSteadyBlockRms.toFixed(3)})`
+      );
+    }
+  }
+
+  // 2. Verify Baby Scratch sinusoidal forward <-> reverse continuity at 60Hz & 120Hz
+  for (const inputHz of [60, 120]) {
+    const proc = createLoadedProcessor(3.0);
+    const totalSamples = Math.floor(0.8 * SR);
+    const out = new Float32Array(totalSamples);
+    const blockL = new Float32Array(128);
+    const blockR = new Float32Array(128);
+    const dtSec = 1 / inputHz;
+    const stepSamples = SR / inputHz;
+    let nextEvent = 0;
+    let prevAngle = 0;
+    let maxJump = 0;
+    let sawPosVel = false;
+    let sawNegVel = false;
+
+    for (let s = 0; s < totalSamples; s += 128) {
+      while (nextEvent <= s) {
+        const t = nextEvent / SR;
+        // Baby scratch: +-0.45 rad at 1.6 Hz => smooth forward/reverse reversals
+        const angle = 1.2 * Math.sin(2 * Math.PI * 1.6 * t);
+        const delta = angle - prevAngle;
+        prevAngle = angle;
+        const vel = ScratchEngine.estimateAngularVelocity(delta, dtSec, 1.8);
+        const targetSample = Math.floor((3.0 + (angle / (Math.PI * 2)) * 1.8) * SR);
+        proc.port.onmessage({ data: { type: "input", velocity: vel, targetSample, dtSec } });
+        nextEvent += stepSamples;
+      }
+      proc.process([], [[blockL, blockR]]);
+      if (proc.vel > 0.5) sawPosVel = true;
+      if (proc.vel < -0.5) sawNegVel = true;
+      const copyLen = Math.min(128, totalSamples - s);
+      out.set(blockL.subarray(0, copyLen), s);
+    }
+    for (let i = 1; i < out.length; i++) {
+      const diff = Math.abs(out[i] - out[i - 1]);
+      if (diff > maxJump) maxJump = diff;
+    }
+    assert.ok(sawPosVel && sawNegVel, `${inputHz}Hz baby scratch should sweep both forward and reverse`);
+    assert.ok(maxJump < 0.28, `${inputHz}Hz baby scratch had click/discontinuity (maxJump=${maxJump.toFixed(3)})`);
+  }
+
+  // 3. Verify natural decay to silence when hand stops moving
+  const stopProc = createLoadedProcessor(2.0);
+  const blockL = new Float32Array(128);
+  const blockR = new Float32Array(128);
+  for (let i = 0; i < 15; i++) {
+    stopProc.port.onmessage({ data: { type: "input", velocity: 1.0, targetSample: 2.0 * SR + i * 800, dtSec: 1 / 60 } });
+    for (let b = 0; b < 6; b++) stopProc.process([], [[blockL, blockR]]);
+  }
+  // Now stop sending pointer input for 250ms (12000 samples)
+  for (let s = 0; s < 12000; s += 128) stopProc.process([], [[blockL, blockR]]);
+  let tailSq = 0;
+  for (let i = 0; i < 128; i++) tailSq += blockL[i] * blockL[i];
+  const tailRms = Math.sqrt(tailSq / 128);
+  assert.ok(tailRms < 0.001, `expected smooth decay to silence after stop, got rms=${tailRms.toFixed(5)}`);
+
+  // 4. Verify motor spin-up ramp on release
+  const calls = [];
+  const fakeSrc = {
+    playbackRate: {
+      value: 1,
+      setValueAtTime(v, t) { calls.push(["set", v, t]); },
+      linearRampToValueAtTime(v, t) { calls.push(["ramp", v, t]); },
+    },
+  };
+  ScratchEngine.applyMotorSpinUp(fakeSrc, 1.0, { currentTime: 10.0 }, 0.07);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0][0], "set");
+  assert.ok(calls[0][1] < 0.3);
+  assert.equal(calls[1][0], "ramp");
+  assert.equal(calls[1][1], 1.0);
+  assert.ok(Math.abs(calls[1][2] - 10.07) < 0.0001);
 });

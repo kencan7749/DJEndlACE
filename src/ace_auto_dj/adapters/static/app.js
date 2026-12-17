@@ -4,6 +4,7 @@
   const BeatSync = globalThis.DJBeatSync;
   const MixerCurves = globalThis.DJMixerCurves;
   const TrackAnalysis = globalThis.DJTrackAnalysis;
+  const ScratchEngine = globalThis.DJScratchEngine;
 
   const LOW_PASS_OPEN_HZ = MixerCurves ? MixerCurves.LOW_PASS_OPEN_HZ : 20;
   const BASS_CUT_HZ = MixerCurves ? MixerCurves.BASS_CUT_HZ : 280;
@@ -240,6 +241,7 @@
       state.timeBins = new Uint8Array(state.analyser.frequencyBinCount);
       state.masterGain.connect(state.analyser);
       state.analyser.connect(state.audioCtx.destination);
+      if (ScratchEngine) ScratchEngine.preloadWorklet(state.audioCtx);
     }
     if (state.audioCtx.state === "suspended" && typeof state.audioCtx.resume === "function") {
       state.audioCtx.resume();
@@ -1787,15 +1789,23 @@
       if (wasPlaying) stopDeckNodes(deck);
       deck.currentGain = prevGain;
       deck.bassCut = prevHp > 80;
+      const scratchSession = ScratchEngine
+        ? ScratchEngine.startSession(state.audioCtx, deck, state.masterGain, {
+            hpHz: state.lowKill[deck.id] || deck.bassCut ? BASS_CUT_HZ : LOW_PASS_OPEN_HZ,
+            gain: Math.max(0.55, prevGain),
+          })
+        : null;
+      const eventTs = typeof event.timeStamp === "number" && event.timeStamp > 0 ? event.timeStamp : performance.now();
       deck.scratch = {
         pointerId: event.pointerId,
         lastAngle: pointerAngle(event),
-        lastTime: performance.now(),
+        lastTime: eventTs,
         lastGrainTime: 0,
         wasPlaying,
         prevStatus,
         prevGain,
         prevHp,
+        session: scratchSession,
       };
       setDeckStatus(deck, "SCRATCHING");
       scheduleFrame();
@@ -1808,8 +1818,8 @@
       let delta = angle - deck.scratch.lastAngle;
       if (delta > Math.PI) delta -= Math.PI * 2;
       if (delta < -Math.PI) delta += Math.PI * 2;
-      const now = performance.now();
-      const dtSec = Math.max(0.008, (now - deck.scratch.lastTime) / 1000);
+      const now = typeof event.timeStamp === "number" && event.timeStamp > 0 ? event.timeStamp : performance.now();
+      const dtSec = Math.max(0.002, (now - deck.scratch.lastTime) / 1000);
       deck.scratch.lastAngle = angle;
       deck.scratch.lastTime = now;
 
@@ -1820,7 +1830,9 @@
       deck.playheadOffset = Math.max(0, Math.min(deck.duration - 0.05, deck.playheadOffset + deltaSec));
       deck.waveDirty = true;
 
-      if (Math.abs(delta) > 0.025 && now - deck.scratch.lastGrainTime >= 42) {
+      if (deck.scratch.session) {
+        deck.scratch.session.updateMotion(deck.playheadOffset, delta, dtSec, VINYL_SEC_PER_TURN);
+      } else if (Math.abs(delta) > 0.025 && now - deck.scratch.lastGrainTime >= 42) {
         deck.scratch.lastGrainTime = now;
         playScratchGrain(deck, delta, dtSec);
       }
@@ -1832,10 +1844,14 @@
       if (!deck.scratch || deck.scratch.pointerId !== event.pointerId) return;
       const info = deck.scratch;
       deck.scratch = null;
+      if (info.session) info.session.stop();
       if (info.wasPlaying && deck.buffer) {
         const ctx = ensureAudioContext();
         const src = createPlaybackNodes(deck, info.prevGain, info.prevHp);
         deck.startCtxTime = ctx.currentTime;
+        if (ScratchEngine) {
+          ScratchEngine.applyMotorSpinUp(src, deck.pitchRate, ctx, 0.065);
+        }
         src.start(deck.startCtxTime, deck.playheadOffset);
         setDeckStatus(deck, info.prevStatus);
       } else if (deck.buffer) {
