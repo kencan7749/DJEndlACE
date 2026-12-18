@@ -7,6 +7,10 @@ const mixerCurvesScript = fs.readFileSync(
   path.join(__dirname, "../../src/ace_auto_dj/adapters/static/audio/mixer-curves.js"),
   "utf8"
 );
+const timelineScript = fs.readFileSync(
+  path.join(__dirname, "../../src/ace_auto_dj/adapters/static/audio/timeline.js"),
+  "utf8"
+);
 const beatSyncScript = fs.readFileSync(
   path.join(__dirname, "../../src/ace_auto_dj/adapters/static/audio/beat-sync.js"),
   "utf8"
@@ -19,10 +23,11 @@ const scratchEngineScript = fs.readFileSync(
   path.join(__dirname, "../../src/ace_auto_dj/adapters/static/audio/scratch-engine.js"),
   "utf8"
 );
-const script = `${mixerCurvesScript}\n${beatSyncScript}\n${trackAnalysisScript}\n${scratchEngineScript}\n${fs.readFileSync(
+const script = `${mixerCurvesScript}\n${timelineScript}\n${beatSyncScript}\n${trackAnalysisScript}\n${scratchEngineScript}\n${fs.readFileSync(
   path.join(__dirname, "../../src/ace_auto_dj/adapters/static/app.js"),
   "utf8"
 )}`;
+const Timeline = require("../../src/ace_auto_dj/adapters/static/audio/timeline.js");
 const BeatSync = require("../../src/ace_auto_dj/adapters/static/audio/beat-sync.js");
 const TrackAnalysis = require("../../src/ace_auto_dj/adapters/static/audio/track-analysis.js");
 const ScratchEngine = require("../../src/ace_auto_dj/adapters/static/audio/scratch-engine.js");
@@ -38,37 +43,101 @@ function mixer(ready, fail, presets = [], options = {}) {
   const planRequests = [];
   const stoppedSessions = [];
   const voice = { value: "auto", addEventListener(event, fn) { this[event] = fn; } };
-  const parameter = {
-    value: 1,
-    setValueAtTime(v) { this.value = v; },
-    setTargetAtTime(v) { this.value = v; },
-    linearRampToValueAtTime() {},
-    cancelScheduledValues() {},
-    setValueCurveAtTime() {},
+  const makeAudioParam = (initial = 1) => {
+    const events = [];
+    const param = {
+      value: initial,
+      events,
+      setValueAtTime(v, t = 0) {
+        this.value = v;
+        events.push({ type: "set", v, t });
+      },
+      setTargetAtTime(v, t = 0, tc = 0.015) {
+        this.value = v;
+        events.push({ type: "target", v, t, tc });
+      },
+      linearRampToValueAtTime(v, t = 0) {
+        events.push({ type: "linear", v, t });
+      },
+      setValueCurveAtTime(values, t = 0, dur = 1) {
+        events.push({ type: "curve", values: Array.from(values), t, dur });
+      },
+      cancelScheduledValues(t = 0) {
+        for (let i = events.length - 1; i >= 0; i--) {
+          if (events[i].t >= t) events.splice(i, 1);
+        }
+      },
+      valueAt(t) {
+        let cur = initial;
+        let lastT = 0;
+        for (const ev of events) {
+          if (ev.type === "set") {
+            if (t >= ev.t) { cur = ev.v; lastT = ev.t; }
+          } else if (ev.type === "target") {
+            if (t >= ev.t) {
+              const dt = t - ev.t;
+              cur = ev.v + (cur - ev.v) * Math.exp(-dt / Math.max(0.001, ev.tc));
+              lastT = t;
+            }
+          } else if (ev.type === "linear") {
+            if (t <= lastT) continue;
+            if (t >= ev.t) { cur = ev.v; lastT = ev.t; }
+            else if (ev.t > lastT) {
+              const p = (t - lastT) / (ev.t - lastT);
+              cur = cur + (ev.v - cur) * p;
+              return cur;
+            }
+          } else if (ev.type === "curve") {
+            if (t < ev.t) continue;
+            if (t >= ev.t + ev.dur) { cur = ev.values[ev.values.length - 1]; lastT = ev.t + ev.dur; }
+            else {
+              const idx = ((t - ev.t) / Math.max(1e-6, ev.dur)) * (ev.values.length - 1);
+              const i0 = Math.floor(idx);
+              const i1 = Math.min(ev.values.length - 1, i0 + 1);
+              const f = idx - i0;
+              return ev.values[i0] + (ev.values[i1] - ev.values[i0]) * f;
+            }
+          }
+        }
+        return cur;
+      },
+    };
+    return param;
   };
   let context;
-  const node = () => ({
-    gain: { ...parameter },
-    frequency: { ...parameter },
-    playbackRate: { value: 1, setTargetAtTime(v) { this.value = v; } },
-    Q: { value: 0.707 },
-    loop: false,
-    loopStart: 0,
-    loopEnd: 0,
-    connect() {},
-    disconnect() {},
-    start() {},
-    stop() {},
-  });
+  const audioNodes = { sources: [], gains: [], filters: [] };
+  const node = (kind) => {
+    const n = {
+      type: "highpass",
+      gain: makeAudioParam(1),
+      frequency: makeAudioParam(20),
+      playbackRate: makeAudioParam(1),
+      Q: { value: 0.707 },
+      loop: false,
+      loopStart: 0,
+      loopEnd: 0,
+      startedAt: null,
+      startedOffset: null,
+      stopped: false,
+      connect() {},
+      disconnect() {},
+      start(when = 0, offset = 0) { this.startedAt = when; this.startedOffset = offset; },
+      stop() { this.stopped = true; },
+    };
+    if (kind === "source") audioNodes.sources.push(n);
+    if (kind === "gain") audioNodes.gains.push(n);
+    if (kind === "filter") audioNodes.filters.push(n);
+    return n;
+  };
   class AudioContext {
     constructor() { context = this; }
     state = "running";
     currentTime = 0;
     resume() { this.state = "running"; }
     suspend() { this.state = "suspended"; }
-    createGain = node;
-    createBufferSource = node;
-    createBiquadFilter = node;
+    createGain = () => node("gain");
+    createBufferSource = () => node("source");
+    createBiquadFilter = () => node("filter");
     createBuffer = (channels, length, sampleRate) => ({
       numberOfChannels: channels,
       length,
@@ -211,9 +280,12 @@ function mixer(ready, fail, presets = [], options = {}) {
         const autoLyrics = body.auto_lyrics
           ? "[Verse 1]\nSub bass trembling through the floor\n\n[Chorus]\nStay in the frequency"
           : body.lyrics || "";
+        const bpmOverride = Array.isArray(options.bpms) && options.bpms.length
+          ? options.bpms[Math.min(planRequests.length - 1, options.bpms.length - 1)]
+          : body.target_bpm || 122;
         return {
           ok: true,
-          json: async () => ({ ...body, lyrics: autoLyrics, bpm: body.target_bpm || 122, keyscale: "A minor", camelot: "8A", duration: options.duration ?? 90 }),
+          json: async () => ({ ...body, lyrics: autoLyrics, bpm: bpmOverride, keyscale: "A minor", camelot: "8A", duration: options.duration ?? 90 }),
         };
       }
       return {
@@ -231,6 +303,7 @@ function mixer(ready, fail, presets = [], options = {}) {
     sessions,
     planRequests,
     stoppedSessions,
+    audioNodes,
     voice,
     getContext: () => context,
     runTimers: () => {
@@ -934,7 +1007,7 @@ test("auto-hold loop prevents silence when next track is delayed and crossfades 
   assert.equal(get("deck-B-state").textContent, "MIXING IN");
 });
 
-test("manual SYNC aligns beat phase on cued deck and monitors LOCKED -> DRIFT -> re-LOCKED", async () => {
+test("manual SYNC aligns beat phase, follows master pitch changes, preserves pitch on unlock, and aligns on PLAY", async () => {
   const { get, start, advance, runTimers } = mixer(true, false, [], { duration: 90 });
   await flush();
   start.click();
@@ -944,30 +1017,30 @@ test("manual SYNC aligns beat phase on cued deck and monitors LOCKED -> DRIFT ->
   assert.equal(get("deck-A-state").textContent, "PLAYING");
   assert.equal(get("deck-B-state").textContent, "CUED");
 
-  // Advance Deck A to 10.75s (beat 1.5 inside bar at 120 BPM) and click manual SYNC on Deck B
+  // Advance Deck A to 10.75s and click manual SYNC on Deck B => shows "SYNC ✓"
   advance(10.75);
   const syncB = get("deck-B-sync");
   syncB.click();
-  assert.equal(syncB.textContent, "LOCKED");
+  assert.equal(syncB.textContent, "SYNC ✓");
   assert.equal(syncB.classList.contains("sync-locked"), true);
 
-  // Change Deck A pitch to +4% => Deck B immediately detects tempo DRIFT
+  // Change Deck A pitch to +4% => synced Deck B continuously follows to +4.0% and stays "SYNC ✓"
   get("deck-A-pitch").value = "4";
   get("deck-A-pitch").input();
-  assert.equal(syncB.textContent, "DRIFT");
-  assert.equal(syncB.classList.contains("sync-drift"), true);
-
-  // Clicking SYNC while in DRIFT re-locks Deck B to Deck A's new tempo & phase
-  syncB.click();
-  assert.equal(syncB.textContent, "LOCKED");
-  assert.equal(syncB.classList.contains("sync-locked"), true);
   assert.equal(get("deck-B-pitch-val").textContent, "+4.0%");
+  assert.equal(syncB.textContent, "SYNC ✓");
+  assert.equal(syncB.classList.contains("sync-locked"), true);
 
-  // Clicking SYNC while already LOCKED unlocks and resets pitch to 0%
+  // Press PLAY on synced Deck B while Deck A plays => starts aligned & stays "SYNC ✓"
+  get("deck-B-play").click();
+  assert.equal(get("deck-B-state").textContent, "MIXING IN");
+  assert.equal(syncB.textContent, "SYNC ✓");
+
+  // Clicking SYNC while already synced unlocks ("SYNC") while preserving current +4.0% pitch!
   syncB.click();
   assert.equal(syncB.textContent, "SYNC");
   assert.equal(syncB.classList.contains("sync-locked"), false);
-  assert.equal(get("deck-B-pitch-val").textContent, "0.0%");
+  assert.equal(get("deck-B-pitch-val").textContent, "+4.0%");
 });
 
 test("BeatSync phrase scheduling picks 8/16/32 bars and pre-schedules exact Web Audio timestamp", () => {
@@ -1309,4 +1382,179 @@ test("ScratchPlatterProcessor real AudioWorklet output: 60Hz/120Hz pitch stabili
   assert.equal(calls[1][0], "ramp");
   assert.equal(calls[1][1], 1.0);
   assert.ok(Math.abs(calls[1][2] - 10.07) < 0.0001);
+});
+
+test("SYNC status does not flicker when standby deck is cued and uses hysteresis when both play", async () => {
+  const { get, start, runScheduler, runTimers } = mixer(true, false, [], { duration: 90 });
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+
+  // Lock Deck B (CUED) to Deck A (PLAYING)
+  get("deck-B-sync").click();
+  assert.equal(get("deck-B-sync").textContent, "SYNC ✓");
+
+  // Advance Deck A across several fractional beat positions — Deck B stays steady "SYNC ✓" (no flicker!)
+  for (const t of [10.1, 10.25, 10.4, 10.65, 10.9]) {
+    runScheduler(t);
+    assert.equal(get("deck-B-sync").textContent, "SYNC ✓");
+  }
+
+  // Verify hysteresis when both decks are audible: 0.11 beat diff stays LOCKED if already LOCKED, >0.14 drops to TEMPO
+  const dA = { buffer: {}, bpm: 120, analyzedBpm: 120, barOffset: 0, pitchRate: 1.0, synced: false };
+  const dB = { buffer: {}, bpm: 120, analyzedBpm: 120, barOffset: 0, pitchRate: 1.0, synced: true, syncState: "LOCKED" };
+  assert.equal(BeatSync.evaluateSyncState(dB, dA, 10.055, 10.0, { bothAudible: true }), "LOCKED");
+  assert.equal(BeatSync.evaluateSyncState(dB, dA, 10.09, 10.0, { bothAudible: true }), "TEMPO");
+});
+
+test("seeking or scratching standby/active decks still completes auto-crossfade cleanly", async () => {
+  const { get, start, runScheduler, runTimers } = mixer(true, false, [], { duration: 90 });
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  assert.equal(get("deck-B-state").textContent, "CUED");
+
+  // User clicks near the end (85%) of cued Deck B waveform while playing around
+  get("deck-B-wave").click({ clientX: 85 });
+
+  // Trigger auto-crossfade at t=82s => Deck B should reset from near-end back to 00:00 and mix cleanly
+  runScheduler(82);
+  assert.equal(get("deck-A-state").textContent, "MIXING OUT");
+  assert.equal(get("deck-B-state").textContent, "MIXING IN");
+
+  // User scratches/seeks Deck A right in the middle of the active crossfade (t=84s)
+  get("deck-A-wave").click({ clientX: 50 });
+  assert.equal(get("deck-A-state").textContent, "MIXING OUT");
+
+  // Crossfade still finishes smoothly and promotes Deck B to PLAYING
+  runScheduler(93);
+  assert.equal(get("deck-B-state").textContent, "PLAYING");
+});
+
+test("shared timeline: pitch-ramp integral prevents waveform rewind and matches AudioParam over time", async () => {
+  // Deck A = 120 BPM, Deck B = 128 BPM (within +-8% => SYNC ramp from 0.9375 -> 1.0 over 10s)
+  const { get, start, runScheduler, runTimers, advance, audioNodes } = mixer(true, false, [], {
+    duration: 90,
+    bpms: [120, 128],
+  });
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+  assert.equal(get("deck-A-bpm").textContent, "120");
+  assert.equal(get("deck-B-bpm").textContent, "128");
+
+  // Trigger crossfade at t=80s (10s fade -> ends at t=90s)
+  runScheduler(80);
+  assert.equal(get("deck-A-state").textContent, "MIXING OUT");
+  assert.equal(get("deck-B-state").textContent, "MIXING IN");
+
+  const inSource = audioNodes.sources[audioNodes.sources.length - 1];
+  // Halfway through mix (t=85s): scheduled AudioParam playbackRate AND UI pitch/BPM agree!
+  advance(85);
+  const scheduledRateMid = inSource.playbackRate.valueAt(85);
+  const expectedMidRate = 0.5 * (120 / 128 + 1.0);
+  assert.ok(Math.abs(scheduledRateMid - expectedMidRate) < 0.002, `scheduled rate=${scheduledRateMid}`);
+  assert.equal(get("deck-B-bpm").textContent, String(Math.round(128 * expectedMidRate)));
+
+  // Check exact elapsed time monotonically increases across mix end (no rewind!)
+  const parseSec = label => {
+    const [mm, ss] = label.split(" / ")[0].split(":").map(Number);
+    return mm * 60 + ss;
+  };
+  advance(89.9);
+  const secBeforeEnd = parseSec(get("deck-B-time").textContent);
+  advance(90.1);
+  assert.equal(get("deck-B-state").textContent, "PLAYING");
+  const secAfterEnd = parseSec(get("deck-B-time").textContent);
+  assert.ok(secAfterEnd >= secBeforeEnd, `waveform rewound from ${secBeforeEnd}s to ${secAfterEnd}s`);
+  assert.equal(get("deck-B-bpm").textContent, "128");
+  assert.equal(get("deck-B-pitch-val").textContent, "0.0%");
+
+  // Direct unit check on exact ramp integral: int_0^10 (0.9375 -> 1.0) dt = 9.6875s
+  const exactIntegral = Timeline.integrateLinearRamp(
+    { startTime: 80, endTime: 90, startRate: 0.9375, endRate: 1.0 },
+    80,
+    90
+  );
+  assert.ok(Math.abs(exactIntegral - 9.6875) < 1e-6);
+});
+
+test("pausing or cueing a deck mid-mix aborts auto-mix cleanly without leaving a silent PLAYING deck", async () => {
+  const { get, start, runScheduler, runTimers, audioNodes } = mixer(true, false, [], { duration: 90 });
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+
+  runScheduler(80);
+  assert.equal(get("deck-A-state").textContent, "MIXING OUT");
+  assert.equal(get("deck-B-state").textContent, "MIXING IN");
+
+  // Pause incoming Deck B mid-mix => Deck A immediately becomes PLAYING at full gain (1.0)
+  get("deck-B-play").click();
+  assert.equal(get("deck-B-state").textContent, "PAUSED");
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+  const deckAGain = audioNodes.gains[1];
+  assert.ok(Math.abs(deckAGain.gain.valueAt(80) - 1.0) < 0.001);
+
+  // Advancing past original mix end must NOT promote paused Deck B to PLAYING
+  runScheduler(92);
+  assert.equal(get("deck-B-state").textContent, "PAUSED");
+});
+
+test("manual PLAY uses exact crossfader gain, Bass-Swap toggle updates audio live, and FILTER SWEEP is visualized", async () => {
+  const { get, start, runTimers, audioNodes } = mixer(true, false, [], {
+    duration: 90,
+    bpms: [120, 88],
+  });
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+
+  // Crossfader is at 0 (full Deck A). Manual PLAY on Deck B starts with exact gain 0.0 (not 0.5!)
+  get("deck-B-play").click();
+  const deckBManualGain = audioNodes.gains[audioNodes.gains.length - 1];
+  assert.ok(Math.abs(deckBManualGain.gain.valueAt(0) - 0.0) < 0.001, `expected 0.0 gain, got ${deckBManualGain.gain.valueAt(0)}`);
+
+  // Fresh mixer for FILTER SWEEP + live Bass-Swap toggle + bar-synced pitch label update
+  const m2 = mixer(true, false, [], { duration: 90, bpms: [120, 88] });
+  await flush();
+  m2.start.click();
+  await flush();
+  m2.runTimers();
+  await flush();
+
+  // Trigger FILTER SWEEP auto-mix at t=84s (6s sweep -> ends at 90s)
+  m2.runScheduler(84);
+  assert.equal(m2.get("deck-A-state").textContent, "MIXING OUT");
+  assert.match(m2.get("mix-status-label").textContent, /FILTER SWEEP/);
+  m2.advance(87); // p ~ 0.51 => AUTO HPF 51%
+  assert.match(m2.get("deck-A-filter-val").textContent, /AUTO HPF 5[01]%/);
+
+  // Toggle Bass-Swap OFF mid-mix => immediately removes bass cut on audio & UI
+  m2.get("bass-swap-toggle").checked = false;
+  m2.get("bass-swap-toggle").change();
+  assert.equal(m2.get("deck-A-eq").textContent, "LOW: FULL");
+  assert.equal(m2.get("deck-B-eq").textContent, "LOW: FULL");
+
+  // Bar-synced crossfade label updates dynamically when pitch changes
+  m2.advance(91);
+  assert.equal(m2.get("deck-B-state").textContent, "PLAYING");
+  m2.get("mix-bars").value = "8";
+  m2.get("mix-bars").change();
+  const labelBefore = m2.get("crossfade-sec-val").textContent;
+  m2.get("deck-B-pitch").value = "8";
+  m2.get("deck-B-pitch").input();
+  const labelAfter = m2.get("crossfade-sec-val").textContent;
+  assert.notEqual(labelBefore, labelAfter, `expected bar duration label to update on pitch change (${labelBefore} vs ${labelAfter})`);
 });

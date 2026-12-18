@@ -331,7 +331,7 @@
     };
   }
 
-  function evaluateSyncState(deck, other, elapsedDeck, elapsedOther) {
+  function evaluateSyncState(deck, other, elapsedDeck, elapsedOther, options = {}) {
     if (!deck || !deck.synced || !deck.buffer || !other || !other.buffer || !deck.bpm || !other.bpm) {
       return "OFF";
     }
@@ -340,8 +340,12 @@
     if (Math.abs(deckEffBpm - otherEffBpm) > 0.35) {
       return "DRIFT";
     }
+    if (options.bothAudible === false || options.mixing === true) {
+      return "LOCKED";
+    }
     const { diffBeats } = computeLivePhaseNudge(other, deck, elapsedOther, elapsedDeck);
-    return Math.abs(diffBeats) <= 0.08 ? "LOCKED" : "TEMPO";
+    const threshold = deck.syncState === "LOCKED" ? 0.14 : 0.08;
+    return Math.abs(diffBeats) <= threshold ? "LOCKED" : "TEMPO";
   }
 
   function choosePhraseBars(crossfadeSec, bpm, duration) {

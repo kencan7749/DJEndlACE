@@ -5,6 +5,7 @@
   const MixerCurves = globalThis.DJMixerCurves;
   const TrackAnalysis = globalThis.DJTrackAnalysis;
   const ScratchEngine = globalThis.DJScratchEngine;
+  const Timeline = globalThis.DJTimeline;
 
   const LOW_PASS_OPEN_HZ = MixerCurves ? MixerCurves.LOW_PASS_OPEN_HZ : 20;
   const BASS_CUT_HZ = MixerCurves ? MixerCurves.BASS_CUT_HZ : 280;
@@ -33,6 +34,10 @@
     mixFrom: null,
     mixTo: null,
     mixToWasCued: false,
+    mixMode: "SYNC",
+    mixFilterSweep: false,
+    mixOutStartRate: 1.0,
+    mixOutEndRate: 1.0,
     mixInStartRate: 1.0,
     mixInEndRate: 1.0,
     lowKill: { A: false, B: false },
@@ -101,7 +106,10 @@
       mixOutSec: null,
       sections: [],
       pitchRate: 1.0,
+      pitchRamp: null,
       filterAmount: 0,
+      autoFilterSweep: false,
+      autoFilterSweepPct: 0,
       loopBeats: 0,
       loopStart: 0,
       loopEnd: 0,
@@ -284,14 +292,42 @@
     return deck.analyzedBpm || deck.bpm || 120;
   }
 
+  function getDeckCurrentPitchRate(deck) {
+    if (deck.pitchRamp && state.audioCtx && Timeline) {
+      return Timeline.evalLinearRamp(deck.pitchRamp, state.audioCtx.currentTime);
+    }
+    return deck.pitchRate || 1.0;
+  }
+
+  function freezeDeckPitchRamp(deck, now) {
+    if (!deck) return;
+    const curRate = getDeckCurrentPitchRate(deck);
+    if (isDeckAudible(deck) && state.audioCtx) {
+      deck.playheadOffset = getDeckElapsed(deck);
+      deck.startCtxTime = now;
+    }
+    deck.pitchRate = curRate;
+    deck.pitchRamp = null;
+    if (deck.source && deck.source.playbackRate) {
+      if (typeof deck.source.playbackRate.cancelScheduledValues === "function") {
+        deck.source.playbackRate.cancelScheduledValues(now);
+      }
+      if (typeof deck.source.playbackRate.setValueAtTime === "function") {
+        deck.source.playbackRate.setValueAtTime(curRate, now);
+      } else {
+        deck.source.playbackRate.value = curRate;
+      }
+    }
+  }
+
   function getDeckRealRemaining(deck) {
-    return BeatSync.computeRealRemaining(deck.duration, getDeckElapsed(deck), deck.pitchRate);
+    return BeatSync.computeRealRemaining(deck.duration, getDeckElapsed(deck), getDeckCurrentPitchRate(deck));
   }
 
   function getRequestedCrossfadeSec(deck) {
     const rawBars = dom.mixBars ? Number(dom.mixBars.value) : 0;
     if (rawBars === 4 || rawBars === 8 || rawBars === 16) {
-      const effBpm = deck ? getDeckEffectiveBpm(deck) * (deck.pitchRate || 1.0) : 120;
+      const effBpm = deck ? getDeckEffectiveBpm(deck) * getDeckCurrentPitchRate(deck) : 120;
       return Math.min(36, (rawBars * 4 * 60) / Math.max(60, effBpm));
     }
     return Number(dom.crossfadeSec.value);
@@ -336,9 +372,13 @@
 
   function getDeckElapsed(deck) {
     if (!deck.duration) return 0;
+    const now = state.audioCtx ? state.audioCtx.currentTime : 0;
+    if (Timeline) {
+      return Timeline.computeDeckPosition(deck, now, isDeckAudible(deck));
+    }
     if (deck.scratch) return Math.max(0, Math.min(deck.duration, deck.playheadOffset));
     if (state.audioCtx && isDeckAudible(deck)) {
-      let elapsed = deck.playheadOffset + (state.audioCtx.currentTime - deck.startCtxTime) * deck.pitchRate;
+      let elapsed = deck.playheadOffset + (now - deck.startCtxTime) * deck.pitchRate;
       if (deck.loopBeats > 0 && deck.loopEnd > deck.loopStart && elapsed >= deck.loopStart) {
         const len = deck.loopEnd - deck.loopStart;
         elapsed = deck.loopStart + ((elapsed - deck.loopStart) % len);
@@ -385,7 +425,11 @@
       deck,
       other,
       getDeckElapsed(deck),
-      getDeckElapsed(other)
+      getDeckElapsed(other),
+      {
+        bothAudible: isDeckAudible(deck) && isDeckAudible(other),
+        mixing: state.mixing && state.mixMode === "SYNC" && (deck.id === state.mixFrom || deck.id === state.mixTo),
+      }
     );
     deck.syncState = syncState;
     d.sync.disabled = !loaded || !deck.bpm || !other.bpm;
@@ -394,14 +438,14 @@
     d.sync.classList.toggle("sync-tempo", syncState === "TEMPO");
     d.sync.classList.toggle("sync-drift", syncState === "DRIFT");
     if (syncState === "LOCKED") {
-      d.sync.textContent = "LOCKED";
-      d.sync.title = "BPM and beat phase locked — click to unlock";
+      d.sync.textContent = "SYNC ✓";
+      d.sync.title = "Synced (BPM and beat locked) — click to turn SYNC off (keeps current pitch)";
     } else if (syncState === "TEMPO") {
-      d.sync.textContent = "TEMPO";
-      d.sync.title = "BPM matched, beat phase offset — click to re-lock phase";
+      d.sync.textContent = "SYNC BPM";
+      d.sync.title = "BPM matched, beat phase offset — click to re-align beat";
     } else if (syncState === "DRIFT") {
-      d.sync.textContent = "DRIFT";
-      d.sync.title = "Tempo drifted from other deck — click to re-lock";
+      d.sync.textContent = "SYNC !";
+      d.sync.title = "Out of sync (±8% limit or tempo drift) — click to re-sync";
     } else {
       d.sync.textContent = "SYNC";
       d.sync.title = "Match BPM and beat phase to the other deck";
@@ -410,7 +454,9 @@
 
   function renderDeckMetadata(deck) {
     const d = dom.decks[deck.id];
-    const effectiveBpm = deck.bpm ? Math.round(deck.bpm * deck.pitchRate) : null;
+    const baseBpm = deck.analyzedBpm || deck.bpm;
+    const curRate = getDeckCurrentPitchRate(deck);
+    const effectiveBpm = baseBpm ? Math.round(baseBpm * curRate) : null;
     d.bpm.textContent = effectiveBpm ? String(effectiveBpm) : "--";
     d.key.textContent = deck.keyscale || "--";
     d.camelot.textContent = deck.camelot || "--";
@@ -446,8 +492,12 @@
       }
     }
     if (d.filter) d.filter.value = String(Math.round(deck.filterAmount));
-    if (d.filterVal) d.filterVal.textContent = formatFilterLabel(Math.round(deck.filterAmount));
-    const pitchPct = (deck.pitchRate - 1) * 100;
+    if (d.filterVal) {
+      d.filterVal.textContent = deck.autoFilterSweep
+        ? `AUTO HPF ${Math.round(deck.autoFilterSweepPct)}%`
+        : formatFilterLabel(Math.round(deck.filterAmount));
+    }
+    const pitchPct = (curRate - 1) * 100;
     if (d.pitch) d.pitch.value = String(Number(pitchPct.toFixed(1)));
     if (d.pitchVal) d.pitchVal.textContent = `${pitchPct > 0 ? "+" : ""}${pitchPct.toFixed(1)}%`;
     for (const btn of document.querySelectorAll(`.loop-btn[data-deck="${deck.id}"]`)) {
@@ -1402,14 +1452,15 @@
     inDeck.pitchRate = transition.inStartRate;
     inDeck.synced = transition.mode === "SYNC" && Boolean(outDeck.bpm && inDeck.bpm);
 
-    if (inDeck.playheadOffset === 0) {
-      if (inDeck.mixInSec > 0 && inDeck.mixInSec < inDeck.duration * 0.25) {
-        inDeck.playheadOffset = inDeck.mixInSec;
-      }
-      if (transition.phaseAlign && (outDeck.beatConfidence >= 0.15 || inDeck.beatConfidence >= 0.15)) {
-        const aligned = BeatSync.computePhaseAlignedStart(outDeck, inDeck, elapsedOutAtStart);
-        inDeck.playheadOffset = aligned.startOffset;
-      }
+    if (inDeck.playheadOffset > inDeck.duration * 0.55) {
+      inDeck.playheadOffset = 0;
+    }
+    if (inDeck.playheadOffset === 0 && inDeck.mixInSec > 0 && inDeck.mixInSec < inDeck.duration * 0.25) {
+      inDeck.playheadOffset = inDeck.mixInSec;
+    }
+    if (transition.phaseAlign && (outDeck.beatConfidence >= 0.15 || inDeck.beatConfidence >= 0.15)) {
+      const aligned = BeatSync.computePhaseAlignedStart(outDeck, inDeck, elapsedOutAtStart);
+      inDeck.playheadOffset = aligned.startOffset;
     }
 
     const inAvgRate = 0.5 * (transition.inStartRate + transition.inEndRate);
@@ -1420,7 +1471,35 @@
     const initialInHp = useBassSwap ? BASS_CUT_HZ : LOW_PASS_OPEN_HZ;
     const inSource = createPlaybackNodes(inDeck, 0.0, initialInHp);
     inDeck.startCtxTime = startAt;
-    if (inSource.playbackRate && Math.abs(transition.inEndRate - transition.inStartRate) > 0.001) {
+
+    const outHasRamp = Math.abs(transition.outEndRate - transition.outStartRate) > 0.001;
+    const inHasRamp = Math.abs(transition.inEndRate - transition.inStartRate) > 0.001;
+
+    if (outHasRamp) {
+      outDeck.playheadOffset = elapsedOutNow;
+      outDeck.startCtxTime = now;
+      outDeck.pitchRamp = {
+        startTime: startAt,
+        endTime: startAt + fadeSec,
+        startRate: transition.outStartRate,
+        endRate: transition.outEndRate,
+      };
+    } else {
+      outDeck.pitchRamp = null;
+    }
+
+    if (inHasRamp) {
+      inDeck.pitchRamp = {
+        startTime: startAt,
+        endTime: startAt + fadeSec,
+        startRate: transition.inStartRate,
+        endRate: transition.inEndRate,
+      };
+    } else {
+      inDeck.pitchRamp = null;
+    }
+
+    if (inSource.playbackRate && inHasRamp) {
       if (typeof inSource.playbackRate.setValueAtTime === "function") {
         inSource.playbackRate.setValueAtTime(transition.inStartRate, startAt);
       }
@@ -1428,11 +1507,7 @@
         inSource.playbackRate.linearRampToValueAtTime(transition.inEndRate, startAt + fadeSec);
       }
     }
-    if (
-      outDeck.source &&
-      outDeck.source.playbackRate &&
-      Math.abs(transition.outEndRate - transition.outStartRate) > 0.001
-    ) {
+    if (outDeck.source && outDeck.source.playbackRate && outHasRamp) {
       if (typeof outDeck.source.playbackRate.setValueAtTime === "function") {
         outDeck.source.playbackRate.setValueAtTime(transition.outStartRate, startAt);
       }
@@ -1440,6 +1515,10 @@
         outDeck.source.playbackRate.linearRampToValueAtTime(transition.outEndRate, startAt + fadeSec);
       }
     }
+    outDeck.autoFilterSweep = Boolean(transition.filterSweep);
+    outDeck.autoFilterSweepPct = 0;
+    inDeck.autoFilterSweep = false;
+    inDeck.autoFilterSweepPct = 0;
     if (transition.filterSweep && outDeck.fxFilter) {
       outDeck.fxFilter.type = "highpass";
       outDeck.fxFilter.Q.value = 2.2;
@@ -1476,6 +1555,10 @@
     state.mixDuration = fadeSec;
     state.mixFrom = fromId;
     state.mixTo = toId;
+    state.mixMode = transition.mode;
+    state.mixFilterSweep = Boolean(transition.filterSweep);
+    state.mixOutStartRate = transition.outStartRate;
+    state.mixOutEndRate = transition.outEndRate;
     state.mixInStartRate = transition.inStartRate;
     state.mixInEndRate = transition.inEndRate;
     state.trackCounter += 1;
@@ -1500,36 +1583,45 @@
     const toId = explicitTo || state.mixTo;
     const token = state.runToken;
     const cancelledCue = Boolean(options.cancelledCue);
-    const rampStart = state.mixInStartRate;
     const rampEnd = state.mixInEndRate;
-    const mixStart = state.mixStartCtxTime;
-    const mixDur = state.mixDuration;
     state.mixing = false;
     state.manualBlend = false;
     state.mixFrom = null;
     state.mixTo = null;
     state.mixToWasCued = false;
+    state.mixMode = "SYNC";
+    state.mixFilterSweep = false;
+    state.mixOutStartRate = 1.0;
+    state.mixOutEndRate = 1.0;
     state.mixInStartRate = 1.0;
     state.mixInEndRate = 1.0;
 
     const outDeck = state.decks[fromId];
     const inDeck = state.decks[toId];
-    if (
-      state.audioCtx &&
-      isDeckAudible(inDeck) &&
-      Math.abs(rampEnd - rampStart) > 0.001 &&
-      !cancelledCue
-    ) {
+    outDeck.pitchRamp = null;
+    outDeck.autoFilterSweep = false;
+    outDeck.autoFilterSweepPct = 0;
+    inDeck.autoFilterSweep = false;
+    inDeck.autoFilterSweepPct = 0;
+    if (state.audioCtx && isDeckAudible(inDeck) && !cancelledCue) {
       const now = state.audioCtx.currentTime;
-      const elapsedMix = Math.max(0, Math.min(mixDur, now - mixStart));
-      const avgRate = 0.5 * (rampStart + rampEnd);
-      inDeck.playheadOffset = Math.min(
-        inDeck.duration,
-        inDeck.playheadOffset + elapsedMix * avgRate + Math.max(0, now - (mixStart + mixDur)) * rampEnd
-      );
+      inDeck.playheadOffset = getDeckElapsed(inDeck);
       inDeck.startCtxTime = now;
-      inDeck.pitchRate = rampEnd;
+      inDeck.pitchRate = inDeck.pitchRamp ? rampEnd : inDeck.pitchRate;
+      inDeck.pitchRamp = null;
       inDeck.synced = false;
+      if (inDeck.source && inDeck.source.playbackRate) {
+        if (typeof inDeck.source.playbackRate.cancelScheduledValues === "function") {
+          inDeck.source.playbackRate.cancelScheduledValues(now);
+        }
+        if (typeof inDeck.source.playbackRate.setValueAtTime === "function") {
+          inDeck.source.playbackRate.setValueAtTime(inDeck.pitchRate, now);
+        } else {
+          inDeck.source.playbackRate.value = inDeck.pitchRate;
+        }
+      }
+    } else {
+      inDeck.pitchRamp = null;
     }
     stopDeckNodes(outDeck);
     outDeck.playheadOffset = 0;
@@ -1556,6 +1648,7 @@
     setCrossfaderUi(toId === "A" ? 0 : 1);
     setDeckStatus(inDeck, "PLAYING");
     renderDeckMetadata(inDeck);
+    updateCrossfadeLabel();
     updateNextPreview();
     dom.mixStatusLabel.textContent = `ON AIR: DECK ${toId}`;
     dom.bassSwapIndicator.classList.remove("active");
@@ -1587,10 +1680,20 @@
       state.mixing = false;
       state.manualBlend = true;
       state.mixToWasCued = true;
+      state.mixFilterSweep = false;
+      state.mixMode = "SYNC";
       for (const deck of [deckA, deckB]) {
+        freezeDeckPitchRamp(deck, now);
+        deck.autoFilterSweep = false;
+        deck.autoFilterSweepPct = 0;
         if (deck.gainNode) deck.gainNode.gain.cancelScheduledValues(now);
         if (deck.filter) deck.filter.frequency.cancelScheduledValues(now);
+        if (deck.fxFilter) {
+          deck.fxFilter.frequency.cancelScheduledValues(now);
+          applyDeckFilterNode(deck);
+        }
       }
+      updateCrossfadeLabel();
     }
 
     if (state.activeDeck === "A" && ["CUED", "PREV"].includes(deckB.status) && deckB.buffer && xf > 0.02) {
@@ -1696,9 +1799,141 @@
     renderDeckMetadata(deck);
   }
 
+  function rescheduleActiveMixCurves(deck) {
+    if (!state.mixing || !state.audioCtx || !deck.gainNode) return;
+    if (deck.id !== state.mixFrom && deck.id !== state.mixTo) return;
+    const now = state.audioCtx.currentTime;
+    const endAt = state.mixStartCtxTime + state.mixDuration;
+    const remSec = Math.max(0.1, endAt - now);
+    const p = Math.min(1, Math.max(0, (now - state.mixStartCtxTime) / state.mixDuration));
+    const isOut = deck.id === state.mixFrom;
+    const curGain = isOut ? Math.cos(p * (Math.PI / 2)) : Math.sin(p * (Math.PI / 2));
+    const targetGain = isOut ? 0 : 1;
+    deck.currentGain = curGain;
+    deck.gainNode.gain.cancelScheduledValues(now);
+    deck.gainNode.gain.setValueAtTime(curGain, now);
+    deck.gainNode.gain.linearRampToValueAtTime(targetGain, now + remSec);
+
+    if (deck.filter) {
+      deck.filter.frequency.cancelScheduledValues(now);
+      if (state.lowKill[deck.id]) {
+        deck.filter.frequency.setValueAtTime(BASS_CUT_HZ, now);
+        deck.bassCut = true;
+      } else if (dom.bassSwapToggle.checked) {
+        const [outHz, inHz] = computeBassSwapPair(p);
+        const curHz = isOut ? outHz : inHz;
+        const targetHz = isOut ? BASS_CUT_HZ : LOW_PASS_OPEN_HZ;
+        deck.filter.frequency.setValueAtTime(curHz, now);
+        deck.filter.frequency.linearRampToValueAtTime(targetHz, now + remSec);
+        deck.bassCut = curHz > 80;
+      } else {
+        deck.filter.frequency.setValueAtTime(LOW_PASS_OPEN_HZ, now);
+        deck.bassCut = false;
+      }
+    }
+
+    if (deck.pitchRamp && deck.source && deck.source.playbackRate) {
+      const curRate = getDeckCurrentPitchRate(deck);
+      deck.pitchRate = curRate;
+      deck.pitchRamp = {
+        startTime: now,
+        endTime: now + remSec,
+        startRate: curRate,
+        endRate: deck.pitchRamp.endRate,
+      };
+      if (typeof deck.source.playbackRate.cancelScheduledValues === "function") {
+        deck.source.playbackRate.cancelScheduledValues(now);
+      }
+      if (typeof deck.source.playbackRate.setValueAtTime === "function") {
+        deck.source.playbackRate.setValueAtTime(curRate, now);
+      }
+      if (typeof deck.source.playbackRate.linearRampToValueAtTime === "function") {
+        deck.source.playbackRate.linearRampToValueAtTime(deck.pitchRamp.endRate, now + remSec);
+      }
+    }
+
+    if (state.mixFilterSweep && isOut && deck.fxFilter) {
+      const curHz = Timeline ? Timeline.computeAutoFilterSweepHz(p) : 120 + (4200 - 120) * p;
+      deck.autoFilterSweep = true;
+      deck.autoFilterSweepPct = p * 100;
+      deck.fxFilter.type = "highpass";
+      deck.fxFilter.Q.value = 2.2;
+      deck.fxFilter.frequency.cancelScheduledValues(now);
+      deck.fxFilter.frequency.setValueAtTime(curHz, now);
+      if (typeof deck.fxFilter.frequency.linearRampToValueAtTime === "function") {
+        deck.fxFilter.frequency.linearRampToValueAtTime(4200, now + remSec);
+      }
+    }
+  }
+
+  function abortActiveMixForStoppedDeck(stoppedDeckId) {
+    if (!state.mixing && !state.manualBlend) return;
+    const now = state.audioCtx ? state.audioCtx.currentTime : 0;
+    const survivorId = otherDeckId(stoppedDeckId);
+    const stoppedDeck = state.decks[stoppedDeckId];
+    const survivor = state.decks[survivorId];
+
+    state.mixing = false;
+    state.manualBlend = false;
+    state.mixFrom = null;
+    state.mixTo = null;
+    state.mixToWasCued = false;
+    state.mixMode = "SYNC";
+    state.mixFilterSweep = false;
+    state.mixOutStartRate = 1.0;
+    state.mixOutEndRate = 1.0;
+    state.mixInStartRate = 1.0;
+    state.mixInEndRate = 1.0;
+
+    stoppedDeck.pitchRamp = null;
+    stoppedDeck.autoFilterSweep = false;
+    stoppedDeck.autoFilterSweepPct = 0;
+
+    if (isDeckAudible(survivor) && survivor.buffer) {
+      freezeDeckPitchRamp(survivor, now);
+      survivor.autoFilterSweep = false;
+      survivor.autoFilterSweepPct = 0;
+      survivor.currentGain = 1.0;
+      survivor.bassCut = state.lowKill[survivorId];
+      if (state.audioCtx && survivor.gainNode) {
+        survivor.gainNode.gain.cancelScheduledValues(now);
+        survivor.gainNode.gain.setValueAtTime(1.0, now);
+      }
+      if (state.audioCtx && survivor.filter) {
+        survivor.filter.frequency.cancelScheduledValues(now);
+        survivor.filter.frequency.setValueAtTime(
+          state.lowKill[survivorId] ? BASS_CUT_HZ : LOW_PASS_OPEN_HZ,
+          now
+        );
+      }
+      if (state.audioCtx && survivor.fxFilter) {
+        survivor.fxFilter.frequency.cancelScheduledValues(now);
+        applyDeckFilterNode(survivor);
+      }
+      state.activeDeck = survivorId;
+      setCrossfaderUi(survivorId === "A" ? 0 : 1);
+      setDeckStatus(survivor, "PLAYING");
+      renderDeckMetadata(survivor);
+      dom.mixStatusLabel.textContent = `ON AIR: DECK ${survivorId}`;
+    } else {
+      state.activeDeck = null;
+      dom.mixStatusLabel.textContent = "PAUSED";
+    }
+    dom.bassSwapIndicator.classList.remove("active");
+    dom.bassSwapIndicator.textContent = "BASS-SWAP EQ";
+    updateCrossfadeLabel();
+  }
+
   function seekDeckTo(deck, targetSec) {
     if (!deck.buffer || !deck.duration) return;
     const clamped = Math.max(0, Math.min(deck.duration - 0.1, targetSec));
+    if (deck.autoHoldLoop || (deck.loopBeats > 0 && (clamped < deck.loopStart || clamped >= deck.loopEnd))) {
+      deck.loopBeats = 0;
+      deck.loopStart = 0;
+      deck.loopEnd = 0;
+      deck.autoHoldLoop = false;
+      deck.autoHoldSince = 0;
+    }
     deck.playheadOffset = clamped;
     deck.vinylAngle = (clamped / VINYL_SEC_PER_TURN) * Math.PI * 2;
     deck.waveDirty = true;
@@ -1710,7 +1945,9 @@
       const src = createPlaybackNodes(deck, prevGain, prevHp);
       deck.startCtxTime = state.audioCtx.currentTime;
       src.start(deck.startCtxTime, deck.playheadOffset);
+      rescheduleActiveMixCurves(deck);
     }
+    renderDeckMetadata(deck);
     scheduleFrame();
   }
 
@@ -1786,6 +2023,13 @@
       const prevGain = deck.currentGain || (deckId === state.activeDeck ? 1.0 : 0.75);
       const prevHp = deck.bassCut ? BASS_CUT_HZ : LOW_PASS_OPEN_HZ;
       deck.playheadOffset = getDeckElapsed(deck);
+      if (deck.autoHoldLoop) {
+        deck.loopBeats = 0;
+        deck.loopStart = 0;
+        deck.loopEnd = 0;
+        deck.autoHoldLoop = false;
+        deck.autoHoldSince = 0;
+      }
       if (wasPlaying) stopDeckNodes(deck);
       deck.currentGain = prevGain;
       deck.bassCut = prevHp > 80;
@@ -1847,6 +2091,33 @@
       if (info.session) info.session.stop();
       if (info.wasPlaying && deck.buffer) {
         const ctx = ensureAudioContext();
+        if (deck.loopBeats > 0 && (deck.playheadOffset < deck.loopStart || deck.playheadOffset >= deck.loopEnd)) {
+          deck.loopBeats = 0;
+          deck.loopStart = 0;
+          deck.loopEnd = 0;
+        }
+        if (deck.synced && !state.mixing) {
+          const other = state.decks[otherDeckId(deck.id)];
+          if (other.buffer && isDeckAudible(other) && deck.bpm && other.bpm) {
+            const targetBpm = getDeckEffectiveBpm(other) * other.pitchRate;
+            const sync = BeatSync.computeSyncPitch(getDeckEffectiveBpm(deck), targetBpm);
+            deck.pitchRate = sync.rate;
+            const nudge = BeatSync.computeLivePhaseNudge(
+              other,
+              deck,
+              getDeckElapsed(other),
+              deck.playheadOffset
+            );
+            if (Math.abs(nudge.deltaSec) > 0.015) {
+              deck.playheadOffset = Math.max(
+                0,
+                Math.min(deck.duration - 0.05, deck.playheadOffset + nudge.deltaSec)
+              );
+              deck.vinylAngle = (deck.playheadOffset / VINYL_SEC_PER_TURN) * Math.PI * 2;
+              deck.waveDirty = true;
+            }
+          }
+        }
         const src = createPlaybackNodes(deck, info.prevGain, info.prevHp);
         deck.startCtxTime = ctx.currentTime;
         if (ScratchEngine) {
@@ -1854,6 +2125,7 @@
         }
         src.start(deck.startCtxTime, deck.playheadOffset);
         setDeckStatus(deck, info.prevStatus);
+        rescheduleActiveMixCurves(deck);
       } else if (deck.buffer) {
         setDeckStatus(deck, info.prevStatus === "PREV" ? "PREV" : "CUED");
       } else {
@@ -2081,12 +2353,22 @@
       const angle = p * (Math.PI / 2);
       outDeck.currentGain = Math.cos(angle);
       inDeck.currentGain = Math.sin(angle);
+      outDeck.pitchRate = getDeckCurrentPitchRate(outDeck);
+      inDeck.pitchRate = getDeckCurrentPitchRate(inDeck);
+      if (state.mixFilterSweep) {
+        outDeck.autoFilterSweep = true;
+        outDeck.autoFilterSweepPct = p * 100;
+      }
       if (dom.bassSwapToggle.checked) {
         outDeck.bassCut = p >= 0.5;
         inDeck.bassCut = p < 0.5;
+      } else {
+        outDeck.bassCut = state.lowKill[outDeck.id];
+        inDeck.bassCut = state.lowKill[inDeck.id];
       }
       renderDeckMetadata(outDeck);
       renderDeckMetadata(inDeck);
+      updateCrossfadeLabel();
 
       const faderPos = state.mixFrom === "A" ? p : 1 - p;
       setCrossfaderUi(faderPos);
@@ -2145,7 +2427,15 @@
         return;
       }
 
-      const untilMix = Math.max(0, realRemaining - crossfadeSec);
+      const outDelayCandidate =
+        active.mixOutSec && active.mixOutSec > elapsed
+          ? (active.mixOutSec - elapsed) / Math.max(0.5, getDeckCurrentPitchRate(active))
+          : null;
+      const fallbackUntilMix = Math.max(0, realRemaining - crossfadeSec);
+      const untilMix =
+        outDelayCandidate !== null && realRemaining - outDelayCandidate >= Math.min(crossfadeSec, 4)
+          ? Math.min(outDelayCandidate, fallbackUntilMix)
+          : fallbackUntilMix;
       if (dom.mixCountdown) {
         dom.mixCountdown.textContent =
           standby.status === "CUED" ? `NEXT ${formatTime(untilMix)}` : `-${formatTime(Math.max(0, realRemaining))}`;
@@ -2458,6 +2748,29 @@
     dom.notice.textContent = "Cancelled background generation to free VRAM.";
   });
 
+  if (dom.bassSwapToggle) {
+    dom.bassSwapToggle.addEventListener("change", () => {
+      if (state.mixing) {
+        if (state.mixFrom) {
+          rescheduleActiveMixCurves(state.decks[state.mixFrom]);
+          renderDeckMetadata(state.decks[state.mixFrom]);
+        }
+        if (state.mixTo) {
+          rescheduleActiveMixCurves(state.decks[state.mixTo]);
+          renderDeckMetadata(state.decks[state.mixTo]);
+        }
+        if (!dom.bassSwapToggle.checked) {
+          dom.bassSwapIndicator.classList.remove("active");
+          dom.bassSwapIndicator.textContent = "BASS-SWAP OFF";
+        } else {
+          dom.bassSwapIndicator.textContent = "BASS-SWAP EQ";
+        }
+      } else if (state.manualBlend) {
+        applyManualCrossfader(dom.crossfader.value);
+      }
+    });
+  }
+
   dom.crossfadeSec.addEventListener("input", () => {
     if (dom.mixBars) dom.mixBars.value = "0";
     updateCrossfadeLabel();
@@ -2693,15 +3006,19 @@
     addFiles(event.dataTransfer.files);
   });
 
-  function setDeckPitch(deck, rate, synced = false) {
+  function setDeckPitch(deck, rate, synced = false, propagate = true) {
     const clamped = Math.max(BeatSync.SYNC_MIN_RATE, Math.min(BeatSync.SYNC_MAX_RATE, rate));
     if (isDeckAudible(deck) && state.audioCtx) {
       deck.playheadOffset = getDeckElapsed(deck);
       deck.startCtxTime = state.audioCtx.currentTime;
     }
     deck.pitchRate = clamped;
+    deck.pitchRamp = null;
     deck.synced = Boolean(synced && Math.abs(clamped - rate) <= 0.0025);
     if (deck.source && deck.source.playbackRate && state.audioCtx) {
+      if (typeof deck.source.playbackRate.cancelScheduledValues === "function") {
+        deck.source.playbackRate.cancelScheduledValues(state.audioCtx.currentTime);
+      }
       if (typeof deck.source.playbackRate.setTargetAtTime === "function") {
         deck.source.playbackRate.setTargetAtTime(clamped, state.audioCtx.currentTime, 0.02);
       } else {
@@ -2709,7 +3026,21 @@
       }
     }
     renderDeckMetadata(deck);
-    updateDeckSyncUi(state.decks[otherDeckId(deck.id)]);
+    updateCrossfadeLabel();
+    const other = state.decks[otherDeckId(deck.id)];
+    if (propagate && other && other.synced && other.buffer && deck.bpm && other.bpm && !state.mixing) {
+      const targetBpm = getDeckEffectiveBpm(deck) * deck.pitchRate;
+      const follow = BeatSync.computeSyncPitch(getDeckEffectiveBpm(other), targetBpm);
+      if (follow.inRange) {
+        setDeckPitch(other, follow.rate, true, false);
+      } else {
+        setDeckPitch(other, follow.rate, true, false);
+        other.synced = true;
+        updateDeckSyncUi(other);
+      }
+      return;
+    }
+    updateDeckSyncUi(other);
   }
 
   function toggleDeckPlayPause(deckId) {
@@ -2718,15 +3049,31 @@
     const ctx = ensureAudioContext();
     if (isDeckAudible(deck)) {
       deck.playheadOffset = getDeckElapsed(deck);
+      deck.pitchRamp = null;
       stopDeckNodes(deck);
       setDeckStatus(deck, "PAUSED");
+      abortActiveMixForStoppedDeck(deckId);
       renderDeckMetadata(deck);
       scheduleFrame();
       return;
     }
     const other = state.decks[otherDeckId(deckId)];
     const otherPlaying = isDeckAudible(other);
-    const gain = otherPlaying ? Math.max(0.5, deckId === "A" ? Math.cos(state.crossfader * (Math.PI / 2)) : Math.sin(state.crossfader * (Math.PI / 2))) : 1.0;
+    if (deck.synced && otherPlaying && deck.bpm && other.bpm) {
+      const targetBpm = getDeckEffectiveBpm(other) * getDeckCurrentPitchRate(other);
+      const sync = BeatSync.computeSyncPitch(getDeckEffectiveBpm(deck), targetBpm);
+      if (sync.inRange) {
+        deck.pitchRate = sync.rate;
+      }
+      const aligned = BeatSync.computePhaseAlignedStart(other, deck, getDeckElapsed(other));
+      deck.playheadOffset = aligned.startOffset;
+      deck.vinylAngle = (deck.playheadOffset / VINYL_SEC_PER_TURN) * Math.PI * 2;
+      deck.waveDirty = true;
+    }
+    const faderGains = Timeline
+      ? Timeline.computeCrossfaderGains(state.crossfader)
+      : { gainA: Math.cos(state.crossfader * (Math.PI / 2)), gainB: Math.sin(state.crossfader * (Math.PI / 2)) };
+    const gain = otherPlaying ? (deckId === "A" ? faderGains.gainA : faderGains.gainB) : 1.0;
     const src = createPlaybackNodes(deck, gain, LOW_PASS_OPEN_HZ);
     deck.startCtxTime = ctx.currentTime;
     src.start(deck.startCtxTime, deck.playheadOffset);
@@ -2747,11 +3094,13 @@
     const deck = state.decks[deckId];
     if (!deck.buffer) return;
     if (isDeckAudible(deck)) {
+      deck.pitchRamp = null;
       stopDeckNodes(deck);
       deck.playheadOffset = deck.cuePoint;
       deck.vinylAngle = (deck.cuePoint / VINYL_SEC_PER_TURN) * Math.PI * 2;
       deck.waveDirty = true;
       setDeckStatus(deck, "PAUSED");
+      abortActiveMixForStoppedDeck(deckId);
       renderDeckMetadata(deck);
       scheduleFrame();
       return;
@@ -2839,10 +3188,16 @@
       deck,
       other,
       getDeckElapsed(deck),
-      getDeckElapsed(other)
+      getDeckElapsed(other),
+      {
+        bothAudible: isDeckAudible(deck) && isDeckAudible(other),
+        mixing: state.mixing,
+      }
     );
     if (deck.synced && currentSyncState === "LOCKED") {
-      setDeckPitch(deck, 1.0, false);
+      deck.synced = false;
+      renderDeckMetadata(deck);
+      scheduleFrame();
       return;
     }
     const targetBpm = getDeckEffectiveBpm(other) * other.pitchRate;
