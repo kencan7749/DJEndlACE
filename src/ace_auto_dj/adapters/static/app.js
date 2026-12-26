@@ -36,6 +36,7 @@
     mixToWasCued: false,
     mixMode: "SYNC",
     mixFilterSweep: false,
+    mixVocalDuck: false,
     mixOutStartRate: 1.0,
     mixOutEndRate: 1.0,
     mixInStartRate: 1.0,
@@ -53,6 +54,12 @@
     generatedSessions: [],
     audioCtx: null,
     masterGain: null,
+    masterLimiter: null,
+    delayInput: null,
+    delayNode: null,
+    delayFilter: null,
+    delayFeedback: null,
+    delayReturn: null,
     analyser: null,
     freqBins: null,
     timeBins: null,
@@ -91,9 +98,12 @@
       buffer: null,
       peaks: null,
       source: null,
+      trimGainNode: null,
       filter: null,
+      vocalDuckFilter: null,
       fxFilter: null,
       gainNode: null,
+      delaySend: null,
       startCtxTime: 0,
       playheadOffset: 0,
       cuePoint: 0,
@@ -106,6 +116,10 @@
       mixInSec: 0,
       mixOutSec: null,
       sections: [],
+      barVocalScores: [],
+      trimDb: 0,
+      trimGain: 1.0,
+      vocalDucked: false,
       pitchRate: 1.0,
       pitchRamp: null,
       filterAmount: 0,
@@ -327,8 +341,43 @@
       state.analyser.smoothingTimeConstant = 0.78;
       state.freqBins = new Uint8Array(state.analyser.frequencyBinCount);
       state.timeBins = new Uint8Array(state.analyser.frequencyBinCount);
-      state.masterGain.connect(state.analyser);
+      if (typeof state.audioCtx.createDynamicsCompressor === "function") {
+        const limiter = state.audioCtx.createDynamicsCompressor();
+        if (limiter.threshold) limiter.threshold.value = -1.5;
+        if (limiter.knee) limiter.knee.value = 3.0;
+        if (limiter.ratio) limiter.ratio.value = 12.0;
+        if (limiter.attack) limiter.attack.value = 0.003;
+        if (limiter.release) limiter.release.value = 0.12;
+        state.masterLimiter = limiter;
+        state.masterGain.connect(limiter);
+        limiter.connect(state.analyser);
+      } else {
+        state.masterGain.connect(state.analyser);
+      }
       state.analyser.connect(state.audioCtx.destination);
+      if (typeof state.audioCtx.createDelay === "function") {
+        const delayInput = state.audioCtx.createGain();
+        const delayNode = state.audioCtx.createDelay(2.0);
+        if (delayNode.delayTime) delayNode.delayTime.value = 0.375;
+        const delayFilter = state.audioCtx.createBiquadFilter();
+        delayFilter.type = "highpass";
+        delayFilter.frequency.value = 450;
+        const delayFeedback = state.audioCtx.createGain();
+        delayFeedback.gain.value = 0.42;
+        const delayReturn = state.audioCtx.createGain();
+        delayReturn.gain.value = 0.4;
+        delayInput.connect(delayNode);
+        delayNode.connect(delayFilter);
+        delayFilter.connect(delayFeedback);
+        delayFeedback.connect(delayNode);
+        delayFilter.connect(delayReturn);
+        delayReturn.connect(state.masterGain);
+        state.delayInput = delayInput;
+        state.delayNode = delayNode;
+        state.delayFilter = delayFilter;
+        state.delayFeedback = delayFeedback;
+        state.delayReturn = delayReturn;
+      }
       if (ScratchEngine) ScratchEngine.preloadWorklet(state.audioCtx);
     }
     unlockAudioContext(state.audioCtx);
@@ -1334,7 +1383,10 @@
     const resolvedDeckBpm = meta.bpm || (analyzedBpm ? Math.round(analyzedBpm) : null);
     const structure = TrackAnalysis
       ? TrackAnalysis.analyzeTrackStructure(decoded, grid)
-      : { mixInSec: 0, mixOutSec: null, sections: [] };
+      : { mixInSec: 0, mixOutSec: null, sections: [], barVocalScores: [] };
+    const loudness = TrackAnalysis
+      ? TrackAnalysis.analyzeTrackLoudness(decoded)
+      : { trimDb: 0, trimGain: 1.0 };
     const detectedKey = !meta.keyscale && TrackAnalysis ? TrackAnalysis.analyzeTrackKey(decoded) : null;
     const resolvedKey = meta.keyscale || (detectedKey ? detectedKey.keyscale : null);
     const resolvedCamelot = meta.camelot || (detectedKey ? detectedKey.camelot : null);
@@ -1352,6 +1404,9 @@
       mixInSec: structure.mixInSec || 0,
       mixOutSec: structure.mixOutSec ?? null,
       sections: structure.sections || [],
+      barVocalScores: structure.barVocalScores || [],
+      trimDb: loudness.trimDb || 0,
+      trimGain: loudness.trimGain || 1.0,
       keyscale: resolvedKey,
       camelot: resolvedCamelot,
       caption: meta.caption,
@@ -1386,21 +1441,31 @@
 
   function stopDeckNodes(deck, fadeSeconds = 0) {
     const src = deck.source;
+    const trim = deck.trimGainNode;
     const flt = deck.filter;
+    const vocalFlt = deck.vocalDuckFilter;
     const fxFlt = deck.fxFilter;
     const gain = deck.gainNode;
+    const dSend = deck.delaySend;
     deck.source = null;
+    deck.trimGainNode = null;
     deck.filter = null;
+    deck.vocalDuckFilter = null;
     deck.fxFilter = null;
     deck.gainNode = null;
+    deck.delaySend = null;
     deck.currentGain = 0;
     deck.bassCut = false;
+    deck.vocalDucked = false;
 
     const cleanup = () => {
       try { if (src) { src.onended = null; src.disconnect(); } } catch {}
+      try { if (trim) trim.disconnect(); } catch {}
       try { if (flt) flt.disconnect(); } catch {}
+      try { if (vocalFlt) vocalFlt.disconnect(); } catch {}
       try { if (fxFlt) fxFlt.disconnect(); } catch {}
       try { if (gain) gain.disconnect(); } catch {}
+      try { if (dSend) dSend.disconnect(); } catch {}
     };
 
     if (src) {
@@ -1467,25 +1532,47 @@
       source.loopEnd = deck.loopEnd;
     }
 
+    const trimGainNode = ctx.createGain();
+    trimGainNode.gain.setValueAtTime(deck.trimGain || 1.0, ctx.currentTime);
+
     const filter = ctx.createBiquadFilter();
     filter.type = "highpass";
     filter.Q.value = 0.707;
     const effectiveHp = state.lowKill[deck.id] ? BASS_CUT_HZ : initialHpHz;
     filter.frequency.setValueAtTime(effectiveHp, ctx.currentTime);
 
+    const vocalDuckFilter = ctx.createBiquadFilter();
+    vocalDuckFilter.type = "peaking";
+    vocalDuckFilter.frequency.setValueAtTime(1200, ctx.currentTime);
+    vocalDuckFilter.Q.value = 0.9;
+    if (vocalDuckFilter.gain) vocalDuckFilter.gain.setValueAtTime(0, ctx.currentTime);
+
     const fxFilter = ctx.createBiquadFilter();
     const gainNode = ctx.createGain();
     gainNode.gain.setValueAtTime(initialGain, ctx.currentTime);
 
-    source.connect(filter);
-    filter.connect(fxFilter);
+    source.connect(trimGainNode);
+    trimGainNode.connect(filter);
+    filter.connect(vocalDuckFilter);
+    vocalDuckFilter.connect(fxFilter);
     fxFilter.connect(gainNode);
     gainNode.connect(state.masterGain);
 
+    let delaySend = null;
+    if (state.delayInput) {
+      delaySend = ctx.createGain();
+      delaySend.gain.setValueAtTime(0, ctx.currentTime);
+      gainNode.connect(delaySend);
+      delaySend.connect(state.delayInput);
+    }
+
     deck.source = source;
+    deck.trimGainNode = trimGainNode;
     deck.filter = filter;
+    deck.vocalDuckFilter = vocalDuckFilter;
     deck.fxFilter = fxFilter;
     deck.gainNode = gainNode;
+    deck.delaySend = delaySend;
     deck.currentGain = initialGain;
     deck.bassCut = effectiveHp > 80;
     applyDeckFilterNode(deck);
@@ -1639,6 +1726,37 @@
         outDeck.fxFilter.frequency.linearRampToValueAtTime(4200, startAt + fadeSec);
       }
     }
+
+    // Vocal clash mid-ducking on outgoing deck when both tracks carry vocals
+    const vocalCheck = TrackAnalysis
+      ? TrackAnalysis.detectVocalClash(outDeck, inDeck, elapsedOutAtStart, inDeck.playheadOffset, fadeSec)
+      : { clash: false, duckDb: 0 };
+    outDeck.vocalDucked = Boolean(vocalCheck.clash);
+    inDeck.vocalDucked = false;
+    if (vocalCheck.clash && outDeck.vocalDuckFilter && outDeck.vocalDuckFilter.gain) {
+      outDeck.vocalDuckFilter.gain.cancelScheduledValues(startAt);
+      outDeck.vocalDuckFilter.gain.setValueAtTime(0, startAt);
+      if (typeof outDeck.vocalDuckFilter.gain.linearRampToValueAtTime === "function") {
+        outDeck.vocalDuckFilter.gain.linearRampToValueAtTime(vocalCheck.duckDb, startAt + fadeSec * 0.25);
+      } else {
+        outDeck.vocalDuckFilter.gain.setValueAtTime(vocalCheck.duckDb, startAt);
+      }
+    }
+
+    // Beat-synced Dub Delay echo-out tail on outgoing deck
+    if (state.delayNode && state.delayNode.delayTime && outDeck.delaySend) {
+      const dottedEighth = Math.min(1.2, (60 / Math.max(60, outEffBpm)) * 0.75);
+      state.delayNode.delayTime.setValueAtTime(dottedEighth, startAt);
+      const peakSend = transition.filterSweep ? 0.55 : 0.28;
+      const sendStart = transition.filterSweep ? startAt : startAt + fadeSec * 0.5;
+      const sendPeakAt = transition.filterSweep ? startAt + fadeSec * 0.65 : startAt + fadeSec * 0.85;
+      outDeck.delaySend.gain.cancelScheduledValues(startAt);
+      outDeck.delaySend.gain.setValueAtTime(0, sendStart);
+      if (typeof outDeck.delaySend.gain.linearRampToValueAtTime === "function") {
+        outDeck.delaySend.gain.linearRampToValueAtTime(peakSend, sendPeakAt);
+        outDeck.delaySend.gain.linearRampToValueAtTime(0, startAt + fadeSec);
+      }
+    }
     inSource.start(startAt, inDeck.playheadOffset);
 
     const { outCurve, inCurve } = buildEqualPowerCurves(CURVE_SAMPLES);
@@ -1668,6 +1786,7 @@
     state.mixTo = toId;
     state.mixMode = transition.mode;
     state.mixFilterSweep = Boolean(transition.filterSweep);
+    state.mixVocalDuck = Boolean(vocalCheck.clash);
     state.mixOutStartRate = transition.outStartRate;
     state.mixOutEndRate = transition.outEndRate;
     state.mixInStartRate = transition.inStartRate;
@@ -1702,6 +1821,7 @@
     state.mixToWasCued = false;
     state.mixMode = "SYNC";
     state.mixFilterSweep = false;
+    state.mixVocalDuck = false;
     state.mixOutStartRate = 1.0;
     state.mixOutEndRate = 1.0;
     state.mixInStartRate = 1.0;
@@ -1792,13 +1912,23 @@
       state.manualBlend = true;
       state.mixToWasCued = true;
       state.mixFilterSweep = false;
+      state.mixVocalDuck = false;
       state.mixMode = "SYNC";
       for (const deck of [deckA, deckB]) {
         freezeDeckPitchRamp(deck, now);
         deck.autoFilterSweep = false;
         deck.autoFilterSweepPct = 0;
+        deck.vocalDucked = false;
         if (deck.gainNode) deck.gainNode.gain.cancelScheduledValues(now);
         if (deck.filter) deck.filter.frequency.cancelScheduledValues(now);
+        if (deck.vocalDuckFilter && deck.vocalDuckFilter.gain) {
+          deck.vocalDuckFilter.gain.cancelScheduledValues(now);
+          deck.vocalDuckFilter.gain.setValueAtTime(0, now);
+        }
+        if (deck.delaySend) {
+          deck.delaySend.gain.cancelScheduledValues(now);
+          deck.delaySend.gain.setValueAtTime(0, now);
+        }
         if (deck.fxFilter) {
           deck.fxFilter.frequency.cancelScheduledValues(now);
           applyDeckFilterNode(deck);
@@ -1975,6 +2105,22 @@
         deck.fxFilter.frequency.linearRampToValueAtTime(4200, now + remSec);
       }
     }
+
+    if (state.mixVocalDuck && isOut && deck.vocalDuckFilter && deck.vocalDuckFilter.gain) {
+      const duckDb = TrackAnalysis ? TrackAnalysis.VOCAL_CLASH_DUCK_DB : -7.5;
+      deck.vocalDucked = true;
+      deck.vocalDuckFilter.gain.cancelScheduledValues(now);
+      deck.vocalDuckFilter.gain.setValueAtTime(duckDb, now);
+    }
+
+    if (isOut && deck.delaySend && state.delayNode) {
+      const peakSend = state.mixFilterSweep ? 0.55 : 0.28;
+      deck.delaySend.gain.cancelScheduledValues(now);
+      deck.delaySend.gain.setValueAtTime(p >= 0.5 ? peakSend * (1 - p) : 0, now);
+      if (typeof deck.delaySend.gain.linearRampToValueAtTime === "function") {
+        deck.delaySend.gain.linearRampToValueAtTime(0, now + remSec);
+      }
+    }
   }
 
   function abortActiveMixForStoppedDeck(stoppedDeckId) {
@@ -1991,6 +2137,7 @@
     state.mixToWasCued = false;
     state.mixMode = "SYNC";
     state.mixFilterSweep = false;
+    state.mixVocalDuck = false;
     state.mixOutStartRate = 1.0;
     state.mixOutEndRate = 1.0;
     state.mixInStartRate = 1.0;
@@ -2020,6 +2167,15 @@
       if (state.audioCtx && survivor.fxFilter) {
         survivor.fxFilter.frequency.cancelScheduledValues(now);
         applyDeckFilterNode(survivor);
+      }
+      survivor.vocalDucked = false;
+      if (state.audioCtx && survivor.vocalDuckFilter && survivor.vocalDuckFilter.gain) {
+        survivor.vocalDuckFilter.gain.cancelScheduledValues(now);
+        survivor.vocalDuckFilter.gain.setValueAtTime(0, now);
+      }
+      if (state.audioCtx && survivor.delaySend) {
+        survivor.delaySend.gain.cancelScheduledValues(now);
+        survivor.delaySend.gain.setValueAtTime(0, now);
       }
       state.activeDeck = survivorId;
       setCrossfaderUi(survivorId === "A" ? 0 : 1);

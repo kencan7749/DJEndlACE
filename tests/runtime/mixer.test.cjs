@@ -106,13 +106,19 @@ function mixer(ready, fail, presets = [], options = {}) {
     return param;
   };
   let context;
-  const audioNodes = { sources: [], gains: [], filters: [] };
+  const audioNodes = { sources: [], gains: [], filters: [], compressors: [], delays: [] };
   const node = (kind) => {
     const n = {
       type: "highpass",
       gain: makeAudioParam(1),
       frequency: makeAudioParam(20),
       playbackRate: makeAudioParam(1),
+      delayTime: makeAudioParam(0),
+      threshold: makeAudioParam(-24),
+      knee: makeAudioParam(30),
+      ratio: makeAudioParam(12),
+      attack: makeAudioParam(0.003),
+      release: makeAudioParam(0.25),
       Q: { value: 0.707 },
       loop: false,
       loopStart: 0,
@@ -128,6 +134,8 @@ function mixer(ready, fail, presets = [], options = {}) {
     if (kind === "source") audioNodes.sources.push(n);
     if (kind === "gain") audioNodes.gains.push(n);
     if (kind === "filter") audioNodes.filters.push(n);
+    if (kind === "compressor") audioNodes.compressors.push(n);
+    if (kind === "delay") audioNodes.delays.push(n);
     return n;
   };
   class AudioContext {
@@ -139,6 +147,8 @@ function mixer(ready, fail, presets = [], options = {}) {
     createGain = () => node("gain");
     createBufferSource = () => node("source");
     createBiquadFilter = () => node("filter");
+    createDynamicsCompressor = () => node("compressor");
+    createDelay = () => node("delay");
     createBuffer = (channels, length, sampleRate) => ({
       numberOfChannels: channels,
       length,
@@ -1593,4 +1603,42 @@ test("auto-cleanup deletes older DJEndlACE sessions while protecting active deck
   await flush();
   await flush();
   assert.equal(cleanedSessions.length, beforeCount);
+});
+
+test("auto-gain loudness normalization, master limiter, vocal-clash ducking, and beat-synced Dub Delay echo-out", async () => {
+  // 1. Loudness normalization boosts quiet track and attenuates loud track toward -14 LUFS
+  const sr = 16000;
+  const makeTone = (amp) => {
+    const data = new Float32Array(sr * 4);
+    for (let i = 0; i < data.length; i++) data[i] = amp * Math.sin((2 * Math.PI * 220 * i) / sr);
+    return { duration: 4, sampleRate: sr, length: data.length, numberOfChannels: 1, getChannelData: () => data };
+  };
+  const quiet = TrackAnalysis.analyzeTrackLoudness(makeTone(0.08));
+  const loud = TrackAnalysis.analyzeTrackLoudness(makeTone(0.7));
+  assert.ok(quiet.trimDb > 0 && quiet.trimGain > 1.0, `expected boost for quiet track, got ${quiet.trimDb}dB`);
+  assert.ok(loud.trimDb < 0 && loud.trimGain < 1.0, `expected attenuation for loud track, got ${loud.trimDb}dB`);
+
+  // 2. Vocal clash detection triggers -7.5dB duck only when BOTH decks have vocals
+  const clashBoth = TrackAnalysis.detectVocalClash({ hasVocals: true }, { hasVocals: true });
+  assert.equal(clashBoth.clash, true);
+  assert.equal(clashBoth.duckDb, -7.5);
+  const clashOne = TrackAnalysis.detectVocalClash({ hasVocals: true }, { hasVocals: false });
+  assert.equal(clashOne.clash, false);
+  assert.equal(clashOne.duckDb, 0);
+
+  // 3. Master limiter + Dub Delay bus are created and beat-synced during crossfade
+  const { start, runScheduler, runTimers, audioNodes } = mixer(true, false, [], { duration: 90, bpms: [120, 120] });
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+  assert.equal(audioNodes.compressors.length, 1, "expected master DynamicsCompressorNode limiter");
+  assert.equal(audioNodes.compressors[0].threshold.value, -1.5);
+  assert.equal(audioNodes.delays.length, 1, "expected master Dub Delay bus");
+
+  // Trigger crossfade at t=80s (120 BPM => dotted-eighth delay = 0.375s)
+  runScheduler(80);
+  const delayTime = audioNodes.delays[0].delayTime.valueAt(80);
+  assert.ok(Math.abs(delayTime - 0.375) < 0.001, `expected dotted-eighth 0.375s, got ${delayTime}`);
 });

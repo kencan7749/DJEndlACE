@@ -10,6 +10,95 @@
   const CAMELOT_MAJOR = ["8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B"];
   const CAMELOT_MINOR = ["5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A"];
 
+  const TARGET_LUFS = -14.0;
+  const MIN_TRIM_DB = -9.0;
+  const MAX_TRIM_DB = 6.0;
+  const VOCAL_CLASH_DUCK_DB = -7.5;
+
+  function dbToGain(db) {
+    return Math.pow(10, db / 20);
+  }
+
+  function analyzeTrackLoudness(audioBuffer, targetLufs = TARGET_LUFS) {
+    if (!audioBuffer || typeof audioBuffer.getChannelData !== "function") {
+      return { lufsApprox: targetLufs, peakDbfs: -1.0, trimDb: 0.0, trimGain: 1.0 };
+    }
+    const sampleRate = audioBuffer.sampleRate || 48000;
+    const length = audioBuffer.length || 0;
+    if (length < sampleRate) {
+      return { lufsApprox: targetLufs, peakDbfs: -1.0, trimDb: 0.0, trimGain: 1.0 };
+    }
+    const ch0 = audioBuffer.getChannelData(0);
+    const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : null;
+    const start = Math.floor(length * 0.15);
+    const end = Math.floor(length * 0.85);
+    const stride = Math.max(1, Math.floor(sampleRate / 12000));
+
+    // Simple 60Hz high-pass (K-weight approximation)
+    const rc = 1 / (2 * Math.PI * 60);
+    const dt = stride / sampleRate;
+    const alpha = rc / (rc + dt);
+    let prevX = 0;
+    let prevY = 0;
+    let sumSq = 0;
+    let peak = 0;
+    let count = 0;
+
+    for (let i = start; i < end; i += stride) {
+      const s = ch1 ? 0.5 * (ch0[i] + ch1[i]) : ch0[i];
+      const absS = Math.abs(s);
+      if (absS > peak) peak = absS;
+      const y = alpha * (prevY + s - prevX);
+      prevX = s;
+      prevY = y;
+      sumSq += y * y;
+      count++;
+    }
+
+    if (count === 0 || peak < 1e-4 || sumSq < 1e-9) {
+      return { lufsApprox: targetLufs, peakDbfs: -60.0, trimDb: 0.0, trimGain: 1.0 };
+    }
+
+    const meanSq = sumSq / count;
+    const lufsApprox = -0.691 + 10 * Math.log10(Math.max(meanSq, 1e-12));
+    const peakDbfs = 20 * Math.log10(Math.max(peak, 1e-6));
+    let trimDb = Math.max(MIN_TRIM_DB, Math.min(MAX_TRIM_DB, targetLufs - lufsApprox));
+    const maxSafeDb = 20 * Math.log10(0.96 / Math.max(peak, 1e-6));
+    if (trimDb > maxSafeDb) trimDb = Math.max(MIN_TRIM_DB, maxSafeDb);
+    const trimGain = dbToGain(trimDb);
+    return {
+      lufsApprox: Math.round(lufsApprox * 10) / 10,
+      peakDbfs: Math.round(peakDbfs * 10) / 10,
+      trimDb: Math.round(trimDb * 10) / 10,
+      trimGain: Math.round(trimGain * 1000) / 1000,
+    };
+  }
+
+  function detectVocalClash(outDeck, inDeck, elapsedOut = 0, inStartOffset = 0, fadeSec = 10) {
+    const scoreWindow = (deck, startSec) => {
+      if (!deck) return 0;
+      if (deck.hasVocals) return 0.75;
+      if (!Array.isArray(deck.barVocalScores) || !deck.barVocalScores.length) return 0;
+      const bpm = deck.analyzedBpm || deck.bpm || 120;
+      const barSec = (4 * 60) / bpm;
+      const b0 = Math.max(0, Math.floor(startSec / barSec));
+      const b1 = Math.min(deck.barVocalScores.length, Math.ceil((startSec + fadeSec) / barSec));
+      if (b1 <= b0) return 0;
+      let sum = 0;
+      for (let i = b0; i < b1; i++) sum += deck.barVocalScores[i];
+      return sum / (b1 - b0);
+    };
+    const outScore = scoreWindow(outDeck, elapsedOut);
+    const inScore = scoreWindow(inDeck, inStartOffset);
+    const clash = outScore >= 0.45 && inScore >= 0.45;
+    return {
+      clash,
+      outVocalScore: Math.round(outScore * 100) / 100,
+      inVocalScore: Math.round(inScore * 100) / 100,
+      duckDb: clash ? VOCAL_CLASH_DUCK_DB : 0.0,
+    };
+  }
+
   function parseCamelot(code) {
     if (typeof code !== "string") return null;
     const m = code.trim().toUpperCase().match(/^(\d{1,2})([AB])$/);
@@ -310,15 +399,27 @@
       sections.push({ type: "main", start: mixInSec, end: duration });
     }
 
+    const barVocalScores = Array.from({ length: numBars }, (_, b) => {
+      const rms = barRms[b];
+      if (rms < medianRms * 0.15) return 0;
+      return Math.max(0, Math.min(1, barMid[b] / Math.max(rms, 1e-6)));
+    });
+
     return {
       mixInSec,
       mixOutSec,
       sections,
       barCount: numBars,
+      barVocalScores,
     };
   }
 
   const api = {
+    TARGET_LUFS,
+    VOCAL_CLASH_DUCK_DB,
+    dbToGain,
+    analyzeTrackLoudness,
+    detectVocalClash,
     parseCamelot,
     evaluateHarmonicMatch,
     analyzeTrackKey,
