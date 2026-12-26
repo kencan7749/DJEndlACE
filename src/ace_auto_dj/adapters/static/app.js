@@ -24,6 +24,7 @@
     available: false,
     localOnly: false,
     frame: null,
+    lastTickAt: 0,
     runToken: 0,
     activeDeck: null,
     mixing: false,
@@ -2612,6 +2613,23 @@
     const now = state.audioCtx.currentTime;
     updateDeckSyncUi(state.decks.A);
     updateDeckSyncUi(state.decks.B);
+    const shouldAnimate =
+      isDeckAudible(state.decks.A) ||
+      isDeckAudible(state.decks.B) ||
+      Boolean(state.decks.A.scratch) ||
+      Boolean(state.decks.B.scratch);
+    if (shouldAnimate) {
+      const staleFrame = state.frame !== null && performance.now() - state.lastTickAt > 600;
+      if (staleFrame) {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(state.frame);
+        state.frame = null;
+      }
+      if (state.frame === null) {
+        drawWaveform(state.decks.A);
+        drawWaveform(state.decks.B);
+        scheduleFrame();
+      }
+    }
 
     if (state.mixing) {
       const p = Math.min(1, Math.max(0, (now - state.mixStartCtxTime) / state.mixDuration));
@@ -2759,17 +2777,25 @@
   }
 
   function tick() {
-    schedulerTick();
-    drawWaveform(state.decks.A);
-    drawWaveform(state.decks.B);
-    drawSpectrum();
     state.frame = null;
-    const keepAnimating =
-      isDeckAudible(state.decks.A) ||
-      isDeckAudible(state.decks.B) ||
-      Boolean(state.decks.A.scratch) ||
-      Boolean(state.decks.B.scratch);
-    if (keepAnimating) scheduleFrame();
+    state.lastTickAt = performance.now();
+    try {
+      schedulerTick();
+      drawWaveform(state.decks.A);
+      drawWaveform(state.decks.B);
+      drawSpectrum();
+    } catch (err) {
+      if (typeof console !== "undefined" && typeof console.error === "function") {
+        console.error("DJEndlACE render tick error:", err);
+      }
+    } finally {
+      const keepAnimating =
+        isDeckAudible(state.decks.A) ||
+        isDeckAudible(state.decks.B) ||
+        Boolean(state.decks.A.scratch) ||
+        Boolean(state.decks.B.scratch);
+      if (keepAnimating) scheduleFrame();
+    }
   }
 
   function scheduleFrame() {
@@ -3613,6 +3639,17 @@
     }
   };
   window.addEventListener("touchstart", resumeAudioOnGesture, { capture: true, passive: true });
+  const wakeVisualLoop = () => {
+    state.decks.A.waveDirty = true;
+    state.decks.B.waveDirty = true;
+    scheduleFrame();
+  };
+  window.addEventListener("focus", wakeVisualLoop);
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) wakeVisualLoop();
+    });
+  }
   window.addEventListener("pointerdown", resumeAudioOnGesture, { capture: true, passive: true });
   window.addEventListener("click", resumeAudioOnGesture, { capture: true, passive: true });
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {

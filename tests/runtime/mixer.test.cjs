@@ -1642,3 +1642,34 @@ test("auto-gain loudness normalization, master limiter, vocal-clash ducking, and
   const delayTime = audioNodes.delays[0].delayTime.valueAt(80);
   assert.ok(Math.abs(delayTime - 0.375) < 0.001, `expected dotted-eighth 0.375s, got ${delayTime}`);
 });
+
+test("animation loop self-heals after a draw error or dropped rAF while audio keeps playing", async () => {
+  const { get, start, frames, runScheduler, advance } = mixer(true, false, [], { duration: 90 });
+  await flush();
+  start.click();
+  await flush();
+  assert.equal(get("deck-A-state").textContent, "PLAYING");
+
+  // Simulate a transient throw inside spectrum canvas drawing on one frame
+  const specCanvas = get("spectrum-canvas");
+  const origGetCtx = specCanvas.getContext;
+  let threw = false;
+  specCanvas.getContext = () => {
+    if (!threw) {
+      threw = true;
+      throw new Error("transient canvas error");
+    }
+    return origGetCtx();
+  };
+
+  advance(5);
+  assert.equal(threw, true);
+  // Even after the throw, the rAF loop rescheduled itself (not permanently frozen!)
+  assert.ok(frames.length > 0, "expected rAF loop to reschedule after transient draw error");
+
+  // And even if a scheduled rAF is dropped by the browser compositor, after >600ms the watchdog restarts it
+  frames.length = 0;
+  await new Promise(resolve => setTimeout(resolve, 650));
+  runScheduler(10);
+  assert.ok(frames.length > 0, "expected 250ms scheduler watchdog to restart stalled rAF");
+});
