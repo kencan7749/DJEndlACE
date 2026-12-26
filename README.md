@@ -43,6 +43,14 @@ uv run djendlace
 
 Your default browser opens automatically to [127.0.0.1:8765](http://127.0.0.1:8765) while the models warm up (pass `--no-browser` to skip auto-opening). DJEndlACE starts ACE Music on port `23765` if the default port is free, or reuses an existing service. **Ctrl+C** shuts down only the service it started.
 
+**macOS app launcher (optional):** To launch DJEndlACE from Spotlight or the Dock as a standalone window (without keeping a terminal open), run:
+
+```bash
+./scripts/install-mac-app.sh
+```
+
+This creates `~/Applications/DJEndlACE.app`, opens the UI in Chromium App Mode (no address bar), and automatically stops DJEndlACE and ACE Music when you close the window.
+
 ### Running a set
 
 1. Choose a genre and vocal setting, then press **START AUTO-DJ** once ACE shows **Ready**. Playback begins as soon as the opening track finishes generating, and the next track prepares in the background.
