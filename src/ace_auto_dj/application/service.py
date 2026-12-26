@@ -26,6 +26,7 @@ from ace_auto_dj.domain.lyrics import (
     generate_offline_vibe,
 )
 
+_SESSION_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 _ALLOWED_API_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^/api/info$"),
     re.compile(r"^/api/sessions$"),
@@ -395,6 +396,20 @@ class AutoDjService:
         """Convert any supported keyscale string into canonical keyscale and Camelot code."""
         parsed = parse_keyscale(keyscale)
         return {"keyscale": parsed.keyscale, "camelot": parsed.code}
+
+    def delete_ace_session(self, session_id: str) -> ProxyResponse:
+        """Delete a single DJEndlACE-created song from ACE Music's library."""
+        cleaned = session_id.strip()
+        if not cleaned or not _SESSION_ID_PATTERN.match(cleaned):
+            msg = f"Invalid session_id: {session_id!r}"
+            raise ValueError(msg)
+        payload = json.dumps({"action": "delete_song", "id": cleaned}).encode("utf-8")
+        return self._upstream.request(
+            method="POST",
+            path_and_query="/api/library",
+            body=payload,
+            content_type="application/json",
+        )
 
     def proxy_ace(
         self,

@@ -365,3 +365,15 @@ def test_plan_next_rejects_combined_text_over_ace_limit() -> None:
             vibe=too_long,
             track_index=0,
         )
+
+
+def test_delete_ace_session_validates_id_and_posts_delete_song() -> None:
+    """delete_ace_session validates the ID and forwards delete_song to /api/library."""
+    expected_ok = 200
+    stub = _StubUpstream()
+    service = AutoDjService(stub)
+    resp = service.delete_ace_session("abc_123-def")
+    assert resp.status == expected_ok
+    assert stub.calls[-1] == ("POST", "/api/library")
+    with pytest.raises(ValueError, match="Invalid session_id"):
+        service.delete_ace_session("../etc/passwd")

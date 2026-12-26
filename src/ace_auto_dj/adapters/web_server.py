@@ -139,6 +139,19 @@ class AutoDjRequestHandler(BaseHTTPRequestHandler):
         else:
             self._send_json(404, {"error": f"Not found: {path}"})
 
+    def _handle_cleanup_session(self, service: AutoDjService, raw_body: bytes) -> None:
+        try:
+            payload = _parse_json_object(raw_body)
+            raw_id = payload.get("session_id")
+            if not isinstance(raw_id, str):
+                self._send_json(400, {"error": "session_id must be a string"})
+                return
+            proxied = service.delete_ace_session(raw_id)
+            status = 200 if proxied.status < HTTPStatus.BAD_REQUEST else proxied.status
+            self._send_json(status, {"deleted": raw_id.strip(), "upstream_status": proxied.status})
+        except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as err:
+            self._send_json(400, {"error": str(err)})
+
     def do_POST(self) -> None:
         """Route POST requests to the DJ track planner or ACE Music session creation."""
         parsed = urlsplit(self.path)
@@ -172,6 +185,8 @@ class AutoDjRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(err)})
             except RuntimeError as err:
                 self._send_json(502, {"error": str(err)})
+        elif path == "/dj/cleanup-session":
+            self._handle_cleanup_session(service, raw_body)
         elif path.startswith("/api/"):
             proxied = service.proxy_ace(
                 method="POST",

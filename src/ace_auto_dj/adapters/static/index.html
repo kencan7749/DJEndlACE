@@ -426,7 +426,13 @@
             <h2>Setlist History</h2>
             <p class="panel-sub">Tracks played in this session</p>
           </div>
-          <span id="history-count" class="mono count-badge">0 TRACKS</span>
+          <div class="mix-length-controls">
+            <label class="toggle-chip" title="Automatically delete older DJEndlACE-generated songs from ACE Music, keeping active decks and the last 3 tracks">
+              <input id="auto-cleanup-toggle" type="checkbox" checked />
+              <span>Auto-cleanup</span>
+            </label>
+            <span id="history-count" class="mono count-badge">0 TRACKS</span>
+          </div>
         </div>
         <div id="setlist-list" class="setlist-list">
           <div class="empty-history">Played tracks appear here in reverse order.</div>

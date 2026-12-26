@@ -42,6 +42,7 @@ function mixer(ready, fail, presets = [], options = {}) {
   const sessions = [];
   const planRequests = [];
   const stoppedSessions = [];
+  const cleanedSessions = [];
   const voice = { value: "auto", addEventListener(event, fn) { this[event] = fn; } };
   const makeAudioParam = (initial = 1) => {
     const events = [];
@@ -162,7 +163,7 @@ function mixer(ready, fail, presets = [], options = {}) {
     children: [],
     dataset: {},
     attrs: {},
-    checked: id === "bass-swap-toggle",
+    checked: id === "bass-swap-toggle" || id === "auto-cleanup-toggle",
     appendChild(child) { this.children.push(child); },
     replaceChildren() { this.children = []; },
     append() {},
@@ -275,6 +276,10 @@ function mixer(ready, fail, presets = [], options = {}) {
           json: async () => ({ vibe: `late-night rooftop Rhodes groove${seed}`, source: src, style: "club" }),
         };
       }
+      if (url === "/dj/cleanup-session") {
+        cleanedSessions.push(body.session_id);
+        return { ok: true, json: async () => ({ deleted: body.session_id, upstream_status: 200 }) };
+      }
       if (url === "/dj/plan-next") {
         planRequests.push(body);
         const autoLyrics = body.auto_lyrics
@@ -303,6 +308,7 @@ function mixer(ready, fail, presets = [], options = {}) {
     sessions,
     planRequests,
     stoppedSessions,
+    cleanedSessions,
     audioNodes,
     voice,
     getContext: () => context,
@@ -1557,4 +1563,34 @@ test("manual PLAY uses exact crossfader gain, Bass-Swap toggle updates audio liv
   m2.get("deck-B-pitch").input();
   const labelAfter = m2.get("crossfade-sec-val").textContent;
   assert.notEqual(labelBefore, labelAfter, `expected bar duration label to update on pitch change (${labelBefore} vs ${labelAfter})`);
+});
+
+test("auto-cleanup deletes older DJEndlACE sessions while protecting active decks and last 3 tracks", async () => {
+  const { get, start, runTimers, cleanedSessions } = mixer(true, false, [], { duration: 90 });
+  await flush();
+  start.click();
+  await flush();
+  runTimers();
+  await flush();
+  // s1 on Deck A (PLAYING), s2 on Deck B (CUED) => 0 non-active => nothing deleted yet
+  assert.equal(cleanedSessions.length, 0);
+
+  // Replace standby Deck B 4 times => creates s3, s4, s5, s6 (s2, s3, s4, s5 become non-active => 4 > 3 => s2 deleted!)
+  for (let i = 0; i < 4; i++) {
+    get("replace").click();
+    await flush();
+    await flush();
+  }
+  assert.ok(cleanedSessions.length >= 1, `expected oldest non-active session to be cleaned up, got ${JSON.stringify(cleanedSessions)}`);
+  assert.equal(cleanedSessions[0], "sess-2");
+  // Active Deck A ("sess-1") is never deleted
+  assert.equal(cleanedSessions.includes("sess-1"), false);
+
+  // Turning off Auto-cleanup stops further deletions
+  const beforeCount = cleanedSessions.length;
+  get("auto-cleanup-toggle").checked = false;
+  get("replace").click();
+  await flush();
+  await flush();
+  assert.equal(cleanedSessions.length, beforeCount);
 });

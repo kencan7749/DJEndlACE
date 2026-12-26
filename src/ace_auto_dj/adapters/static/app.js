@@ -50,6 +50,7 @@
     waitSince: Date.now(),
     preferredKeyscale: "A minor",
     history: [],
+    generatedSessions: [],
     audioCtx: null,
     masterGain: null,
     analyser: null,
@@ -161,6 +162,7 @@
     mixBars: document.getElementById("mix-bars"),
     harmonicBadge: document.getElementById("harmonic-badge"),
     bassSwapToggle: document.getElementById("bass-swap-toggle"),
+    autoCleanupToggle: document.getElementById("auto-cleanup-toggle"),
     bassSwapIndicator: document.getElementById("bass-swap-indicator"),
     btnKillA: document.getElementById("btn-kill-a"),
     btnKillB: document.getElementById("btn-kill-b"),
@@ -236,10 +238,88 @@
     return MixerCurves ? MixerCurves.formatTime(sec) : "00:00";
   }
 
+  function configureAudioSession() {
+    try {
+      if (typeof navigator !== "undefined" && navigator.audioSession) {
+        navigator.audioSession.type = "playback";
+      }
+    } catch {
+      // Ignore on browsers without mutable AudioSession API.
+    }
+  }
+
+  function unlockAudioContext(ctx) {
+    if (!ctx) return;
+    configureAudioSession();
+    if (ctx.state && ctx.state !== "running" && typeof ctx.resume === "function") {
+      try {
+        const res = ctx.resume();
+        if (res && typeof res.catch === "function") res.catch(() => {});
+      } catch {
+        // Ignore resume errors outside a user gesture.
+      }
+    }
+    if (
+      !state.audioUnlocked &&
+      typeof ctx.createBuffer === "function" &&
+      typeof ctx.createBufferSource === "function"
+    ) {
+      try {
+        const silent = ctx.createBuffer(1, 1, ctx.sampleRate || 48000);
+        const src = ctx.createBufferSource();
+        src.buffer = silent;
+        src.connect(ctx.destination);
+        src.start(0);
+        state.audioUnlocked = true;
+      } catch {
+        // Retry on next user gesture.
+      }
+    }
+  }
+
+  function startAudioKeepAlive(ctx) {
+    if (
+      state.keepAliveSource ||
+      !ctx ||
+      typeof ctx.createBuffer !== "function" ||
+      typeof ctx.createBufferSource !== "function"
+    ) {
+      return;
+    }
+    try {
+      const sampleRate = ctx.sampleRate || 48000;
+      const silent = ctx.createBuffer(1, Math.min(sampleRate, 4096), sampleRate);
+      const src = ctx.createBufferSource();
+      src.buffer = silent;
+      src.loop = true;
+      src.connect(ctx.destination);
+      src.start(0);
+      state.keepAliveSource = src;
+    } catch {
+      // Optional keep-alive for mobile browsers during async track generation.
+    }
+  }
+
+  function stopAudioKeepAlive() {
+    if (!state.keepAliveSource) return;
+    try {
+      state.keepAliveSource.stop();
+      state.keepAliveSource.disconnect();
+    } catch {
+      // Already stopped.
+    }
+    state.keepAliveSource = null;
+  }
+
   function ensureAudioContext() {
+    configureAudioSession();
     if (!state.audioCtx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      state.audioCtx = new AudioCtx({ sampleRate: 48000 });
+      try {
+        state.audioCtx = new AudioCtx({ sampleRate: 48000 });
+      } catch {
+        state.audioCtx = new AudioCtx();
+      }
       state.masterGain = state.audioCtx.createGain();
       state.masterGain.gain.value = Number(dom.masterVolume.value) / 100;
       state.analyser = state.audioCtx.createAnalyser();
@@ -251,9 +331,7 @@
       state.analyser.connect(state.audioCtx.destination);
       if (ScratchEngine) ScratchEngine.preloadWorklet(state.audioCtx);
     }
-    if (state.audioCtx.state === "suspended" && typeof state.audioCtx.resume === "function") {
-      state.audioCtx.resume();
-    }
+    unlockAudioContext(state.audioCtx);
     return state.audioCtx;
   }
 
@@ -769,6 +847,35 @@
     }
   }
 
+  const AUTO_CLEANUP_KEEP_RECENT = 3;
+
+  function cleanupOldGeneratedSessions() {
+    if (dom.autoCleanupToggle && !dom.autoCleanupToggle.checked) return;
+    if (!state.generatedSessions.length) return;
+    const activeIds = new Set(
+      [state.decks.A.sessionId, state.decks.B.sessionId, state.generation.sessionId].filter(Boolean)
+    );
+    const nonActive = state.generatedSessions.filter(id => !activeIds.has(id));
+    if (nonActive.length <= AUTO_CLEANUP_KEEP_RECENT) return;
+    const toDelete = nonActive.slice(0, nonActive.length - AUTO_CLEANUP_KEEP_RECENT);
+    const deleteSet = new Set(toDelete);
+    state.generatedSessions = state.generatedSessions.filter(id => !deleteSet.has(id));
+    for (const sessionId of toDelete) {
+      fetch("/dj/cleanup-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId }),
+      }).catch(() => {});
+    }
+  }
+
+  function recordGeneratedSession(sessionId) {
+    if (!sessionId) return;
+    if (!state.generatedSessions.includes(sessionId)) {
+      state.generatedSessions.push(sessionId);
+    }
+  }
+
   async function sendStopSession(sessionId, options = {}) {
     if (!sessionId) return { ok: true, status: 200, detail: "" };
     if (options.keepalive) {
@@ -1096,10 +1203,13 @@
       const sessionId = created.id || (created.session && created.session.id);
       if (!sessionId) throw new Error("ACE Music did not return a session id");
       if (isStale()) {
+        recordGeneratedSession(sessionId);
         sendStopSession(sessionId);
+        cleanupOldGeneratedSessions();
         return;
       }
 
+      recordGeneratedSession(sessionId);
       g.sessionId = sessionId;
       g.stage = `Queued on ACE · Waiting for GPU…`;
       renderPipeline();
@@ -1266,6 +1376,7 @@
     renderDeckMetadata(state.decks[otherDeckId(resolvedDeckId)]);
     updateHarmonicBadge();
     updateCrossfadeLabel();
+    cleanupOldGeneratedSessions();
     scheduleFrame();
 
     if (!state.activeDeck) {
@@ -2510,7 +2621,8 @@
   }
 
   function startAutoDj() {
-    ensureAudioContext();
+    const ctx = ensureAudioContext();
+    startAudioKeepAlive(ctx);
     state.localOnly = !state.available;
     state.available = false;
     state.automatic = readRequest();
@@ -2528,6 +2640,7 @@
   }
 
   function stopAutoDj() {
+    stopAudioKeepAlive();
     state.available = false;
     state.running = false;
     state.runToken += 1;
@@ -2747,6 +2860,12 @@
     cancelActiveGeneration("Generation cancelled · GPU freed");
     dom.notice.textContent = "Cancelled background generation to free VRAM.";
   });
+
+  if (dom.autoCleanupToggle) {
+    dom.autoCleanupToggle.addEventListener("change", () => {
+      if (dom.autoCleanupToggle.checked) cleanupOldGeneratedSessions();
+    });
+  }
 
   if (dom.bassSwapToggle) {
     dom.bassSwapToggle.addEventListener("change", () => {
@@ -3332,6 +3451,19 @@
   setInterval(pollAceStatus, 4000);
   setInterval(updateElapsed, 1000);
   setInterval(schedulerTick, 250);
+  const resumeAudioOnGesture = () => {
+    if (state.audioCtx && state.audioCtx.state !== "running") {
+      unlockAudioContext(state.audioCtx);
+    }
+  };
+  window.addEventListener("touchstart", resumeAudioOnGesture, { capture: true, passive: true });
+  window.addEventListener("pointerdown", resumeAudioOnGesture, { capture: true, passive: true });
+  window.addEventListener("click", resumeAudioOnGesture, { capture: true, passive: true });
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") resumeAudioOnGesture();
+    });
+  }
   window.addEventListener("resize", () => {
     state.decks.A.waveDirty = true;
     state.decks.B.waveDirty = true;
